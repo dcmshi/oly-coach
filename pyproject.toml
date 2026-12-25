@@ -1,0 +1,42 @@
+[project]
+name = "oly-coach"
+version = "0.1.0"
+description = "Barbell path, body tracking and automatic technique feedback for Olympic lifts and squats from a single video."
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "DShi" }]
+requires-python = ">=3.12"
+dependencies = [
+    "huggingface-hub>=0.30",
+    "imageio-ffmpeg>=0.8.2",
+    "matplotlib>=3.9",
+    "numpy>=2.0",
+    # DirectML runs on any DX12 GPU (AMD, Intel, NVIDIA) on Windows.
+    "onnxruntime-directml>=1.24.4; sys_platform == 'win32'",
+    "onnxruntime>=1.20; sys_platform != 'win32'",
+    "opencv-contrib-python>=4.10",
+    "rerun-sdk>=0.47.0",
+    "rtmlib>=0.0.16",
+    "scipy>=1.14",
+]
+
+[project.scripts]
+oly-coach = "oly_coach.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.10.0,<0.11.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=9.2.0", "ruff>=0.17.8"]
+
+[tool.uv]
+# rtmlib depends on plain `onnxruntime`, which shadows onnxruntime-directml when
+# both are installed. Keep it off Windows so the DirectML build is the one imported.
+override-dependencies = ["onnxruntime>=1.20; sys_platform != 'win32'"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
