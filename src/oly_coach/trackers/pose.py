@@ -48,34 +48,54 @@ def _box(k: np.ndarray, s: np.ndarray) -> tuple[np.ndarray, float]:
 
 
 def track_lifter(frames: Iterable[np.ndarray], estimator: PoseEstimator, progress=None) -> PoseTrack:
-    """Run pose on every frame and follow one person: the lifter.
+    """Run pose on every frame, link people into tracks, and return the lifter's.
 
-    The lifter is taken to be the largest confident person in the first frame
-    they appear, then followed by nearest box centre so spotters, coaches and
-    people walking past do not steal the track.
+    Gyms are busy, and the lifter is often not the first person on screen. Everyone is
+    tracked by nearest box centre, then the lifter is taken to be whoever is biggest in
+    frame for longest (closest to the camera). Other tracks of similar size that do not
+    overlap in time are stitched on, which covers the lifter walking out of shot and back.
     """
-    xy, conf = [], []
-    centre, size = None, None
+    tracks: list[dict] = []  # each: frames -> (kpts, scores), plus last centre/size/frame
+    n = 0
     for i, frame in enumerate(frames):
+        n = i + 1
         kpts, scores = estimator(frame)
-        choice = None
-        if len(kpts):
-            boxes = [_box(k, s) for k, s in zip(kpts, scores)]
-            if centre is None:
-                choice = int(np.argmax([area * s.mean() for (_, area), s in zip(boxes, scores)]))
-            else:
-                d = [np.linalg.norm(c - centre) for c, _ in boxes]
-                j = int(np.argmin(d))
-                if d[j] < 0.75 * np.sqrt(size):  # reject jumps to a different person
-                    choice = j
-            if choice is not None:
-                centre, size = boxes[choice]
-        if choice is None:
-            xy.append(np.full((len(KEYPOINTS), 2), np.nan))
-            conf.append(np.zeros(len(KEYPOINTS)))
-        else:
-            xy.append(kpts[choice])
-            conf.append(scores[choice])
+        people = [(k, s_, *_box(k, s_)) for k, s_ in zip(kpts, scores) if (s_ > 0.3).sum() >= 6]
+        people.sort(key=lambda person: -person[3])
+        taken = set()
+        for k, s_, centre, area in people:
+            best, best_d = None, np.inf
+            for j, t in enumerate(tracks):
+                if j in taken or i - t["last"] > 20:
+                    continue
+                d = np.linalg.norm(centre - t["centre"])
+                if d < 0.6 * np.sqrt(max(area, t["area"])) and d < best_d and 0.4 < area / t["area"] < 2.5:
+                    best, best_d = j, d
+            if best is None:
+                tracks.append({"frames": {}, "areas": []})
+                best = len(tracks) - 1
+            t = tracks[best]
+            t["frames"][i] = (k, s_)
+            t["areas"].append(area)
+            t.update(centre=centre, area=area, last=i)
+            taken.add(best)
         if progress:
             progress(i)
-    return PoseTrack(xy_px=np.asarray(xy), conf=np.asarray(conf))
+
+    xy = np.full((n, len(KEYPOINTS), 2), np.nan)
+    conf = np.zeros((n, len(KEYPOINTS)))
+    if not tracks:
+        return PoseTrack(xy_px=xy, conf=conf)
+    size = [float(np.median(t["areas"])) for t in tracks]
+    order = sorted(range(len(tracks)), key=lambda j: -size[j] * np.sqrt(len(tracks[j]["frames"])))
+    main = order[0]
+    used: set[int] = set()
+    for j in order:
+        if j != main and not (0.4 * size[main] <= size[j] and len(tracks[j]["frames"]) >= 15):
+            continue
+        if used & tracks[j]["frames"].keys():
+            continue
+        for i, (k, s_) in tracks[j]["frames"].items():
+            xy[i], conf[i] = k, s_
+        used |= tracks[j]["frames"].keys()
+    return PoseTrack(xy_px=xy, conf=conf)

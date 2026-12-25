@@ -70,6 +70,13 @@ def smooth(x: np.ndarray, fps: float, seconds: float = 0.17, order: int = 2, der
     x = np.asarray(x, dtype=float)
     if len(x) < order + 2:
         return x.copy() if deriv == 0 else np.zeros_like(x)
+    missing = ~np.isfinite(x)
+    if missing.any():  # filter a gap-filled copy, then put the gaps back
+        if missing.all():
+            return x.copy()
+        out = smooth(fill_gaps(x), fps, seconds, order, deriv)
+        out[missing] = np.nan
+        return out
     w = _window(fps, seconds, len(x), order)
     if w <= order:
         return x.copy() if deriv == 0 else np.gradient(x) * fps

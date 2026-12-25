@@ -60,14 +60,15 @@ def summary_figure(res: Result, path: str | Path, title: str = "") -> Path:
 
     # ---- vertical bar speed over time
     ax_v.axhline(0, color=AXIS, linewidth=1)
-    ax_v.plot(k.t, k.vy, color="#b0b0b0", linewidth=1)
+    # Between reps the bar is on the floor or racked and the track only follows the lifter's hands,
+    # so nothing is drawn there.
     for r, colour in zip(shown, SERIES):
         s = slice(r.start, r.end + 1)
         ax_v.plot(k.t[s], k.vy[s], color=colour, linewidth=2)
     if reps:  # label events on the first rep only, to keep the plot readable
         r, last_t = reps[0], -np.inf
         for name, frame in sorted(r.events.items(), key=lambda kv: kv[1]):
-            if name not in EVENT_LABELS or k.t[frame] - last_t < 0.12:
+            if name not in EVENT_LABELS or k.t[frame] - last_t < 0.35:
                 continue
             last_t = k.t[frame]
             ax_v.plot(k.t[frame], k.vy[frame], "o", color=SERIES[0], markersize=8, markeredgecolor="#ffffff",
@@ -75,6 +76,8 @@ def summary_figure(res: Result, path: str | Path, title: str = "") -> Path:
             up = k.vy[frame] >= 0
             ax_v.annotate(EVENT_LABELS[name], (k.t[frame], k.vy[frame]), xytext=(0, 9 if up else -9),
                           textcoords="offset points", ha="center", va="bottom" if up else "top", color=INK, fontsize=8)
+    if reps:
+        ax_v.set_xlim(k.t[reps[0].start] - 1.0, k.t[reps[-1].end] + 1.0)
     ax_v.set_xlabel("time (s)", color=INK2, fontsize=9)
     ax_v.set_ylabel("vertical bar speed (m/s)", color=INK2, fontsize=9)
     ax_v.set_title("Bar speed", color=INK, fontsize=12, loc="left", fontweight="bold")

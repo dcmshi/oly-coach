@@ -13,6 +13,7 @@ The interface is `BarTrack` in and out, so a learned plate detector can replace
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -37,26 +38,45 @@ class Prior:
     r_max: float
     hands: np.ndarray | None = None  # (H, 2) wrist positions, or None
     r_expected: float | None = None
+    grip: np.ndarray | None = None  # (2,) gap-filled midpoint of the wrists: where the bar is held
 
 
 def stature_px(pose: PoseTrack) -> float:
-    """Standing height in pixels: the tallest the lifter appears, ankle to top of head."""
-    head = fill_gaps(pose.point("head"))[:, 1]
-    ank = np.nanmean([fill_gaps(pose.point("l_ankle"))[:, 1], fill_gaps(pose.point("r_ankle"))[:, 1]], axis=0)
+    """Standing height in pixels: ankle to top of head when the lifter is upright on the platform.
+
+    Only frames with the feet where they are for most of the clip count, so walking up to
+    the camera to start or stop the recording does not inflate it.
+    """
+    head = pose.point("head")[:, 1]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ank = np.nanmean([pose.point("l_ankle")[:, 1], pose.point("r_ankle")[:, 1]], axis=0)
     h = ank - head
-    h = h[np.isfinite(h)]
-    if not len(h):
+    ok = np.isfinite(h)
+    if not ok.any():
         raise ValueError("pose never found the lifter's head and ankles")
-    return float(np.percentile(h, 95)) / 0.96  # ankle joint sits ~4% of stature above the floor
+    home = np.median(ank[ok])
+    spread = 0.08 * np.percentile(h[ok], 75)
+    on_platform = ok & (np.abs(ank - home) < spread)
+    h = h[on_platform] if on_platform.sum() >= 10 else h[ok]
+    return float(np.percentile(h, 90)) / 0.96  # ankle joint sits ~4% of stature above the floor
 
 
 def priors_from_pose(pose: PoseTrack, assumed_stature_m: float = 1.70) -> list[Prior]:
     r_exp = 0.225 / assumed_stature_m * stature_px(pose)
+    wrists = [pose.point(f"{s}_wrist") for s in "lr"]
+    filled = [fill_gaps(w, max_gap=15) for w in wrists]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        grip = np.nanmean(filled, axis=0)
     out = []
     for i in range(len(pose)):
-        hands = np.array([pose.point(f"{s}_wrist")[i] for s in "lr"])
+        hands = np.array([w[i] for w in wrists])
         hands = hands[np.isfinite(hands).all(axis=1)]
-        out.append(Prior(0.6 * r_exp, 1.6 * r_exp, hands if len(hands) else None, r_exp))
+        if not len(hands) and np.isfinite(grip[i]).all():
+            hands = grip[i][None]
+        out.append(Prior(0.6 * r_exp, 1.6 * r_exp, hands if len(hands) else None, r_exp,
+                         grip[i] if np.isfinite(grip[i]).all() else None))
     return out
 
 
@@ -93,6 +113,11 @@ def _from_cv(e) -> tuple[float, float, float, float, float]:
 
 def _refine(edges_xy: np.ndarray, e: tuple, iterations: int = 2) -> tuple | None:
     """Refit the ellipse to the edge pixels lying close to it, so partial arcs snap onto the whole rim."""
+    x, y, a = e[0], e[1], e[2]
+    if not np.isfinite([x, y, a]).all():
+        return None
+    box = 1.25 * a + 4  # only edge pixels that could lie on this ellipse
+    edges_xy = edges_xy[(np.abs(edges_xy[:, 0] - x) < box) & (np.abs(edges_xy[:, 1] - y) < box)]
     for _ in range(iterations):
         x, y, a, b, th = e
         if not (np.isfinite([x, y, a, b]).all() and b > 2):
@@ -108,25 +133,61 @@ def _refine(edges_xy: np.ndarray, e: tuple, iterations: int = 2) -> tuple | None
     return e
 
 
-def propose(frame: np.ndarray, prior: Prior) -> np.ndarray:
-    """Plate candidates for one frame as rows of (x, y, semi-major, support, aspect) in full-res pixels.
+@dataclass
+class Background:
+    """Edge gradients of the empty scene (temporal median), at detection resolution."""
 
-    A plate seen from off to the side is an ellipse with a near-vertical major axis,
-    whose length is still the true diameter. Seeds come from circle Hough votes and
-    from edge contours; each is refit to nearby edge pixels and scored by edge support.
-    """
+    gx: np.ndarray
+    gy: np.ndarray
+    blur: np.ndarray  # the smoothed grey image itself, for telling moving pixels from still ones
+
+
+def _work_gray(frame: np.ndarray) -> tuple[np.ndarray, float]:
     h, w = frame.shape[:2]
     s = min(1.0, WORK_SIDE / max(h, w))
     gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     if s < 1.0:
         gray = cv2.resize(gray, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    return gray, s
+
+
+def background_model(path, samples: int = 40) -> Background | None:
+    """Median of frames spread through the clip: what the fixed camera sees when nothing moves.
+
+    Plates stored on racks are in it; the bar being lifted is not (except where it rests).
+    """
+    cap = cv2.VideoCapture(str(path))
+    n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    grays = []
+    for i in np.linspace(0, max(0, n - 1), min(samples, max(1, n))).astype(int):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(i))
+        ok, frame = cap.read()
+        if ok:
+            grays.append(_work_gray(frame)[0])
+    cap.release()
+    if len(grays) < 5:
+        return None
+    blur = cv2.GaussianBlur(np.median(np.stack(grays), axis=0).astype(np.uint8), (0, 0), 1.5)
+    return Background(cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3), blur)
+
+
+def propose(frame: np.ndarray, prior: Prior, background: Background | None = None) -> np.ndarray:
+    """Plate candidates for one frame as rows of (x, y, semi-major, support, aspect, static) in full-res pixels.
+
+    `static` is 1 when the same ellipse is also present in the background model.
+
+    A plate seen from off to the side is an ellipse with a near-vertical major axis,
+    whose length is still the true diameter. Seeds come from circle Hough votes and
+    from edge contours; each is refit to nearby edge pixels and scored by edge support.
+    """
+    gray, s = _work_gray(frame)
     r_min, r_max = max(4, int(prior.r_min * s)), max(6, int(np.ceil(prior.r_max * s)))
-    empty = np.empty((0, 5))
+    empty = np.empty((0, 6))
 
     # restrict to a window around the hands when we know where they are
     x0 = y0 = 0
     if prior.hands is not None:
-        reach = 4.0 * (prior.r_expected or prior.r_max) * s
+        reach = 3.5 * (prior.r_expected or prior.r_max) * s
         lo = np.floor(prior.hands.min(axis=0) * s - reach).astype(int)
         hi = np.ceil(prior.hands.max(axis=0) * s + reach).astype(int)
         x0, y0 = max(0, lo[0]), max(0, lo[1])
@@ -138,46 +199,58 @@ def propose(frame: np.ndarray, prior: Prior) -> np.ndarray:
     gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
     edges = cv2.Canny(blur, 40, 110)
-    edges_xy = np.argwhere(edges > 0)[:, ::-1].astype(np.float32)
-    if len(edges_xy) < 24:
-        return empty
 
-    seeds: list[tuple] = []
-    circles = cv2.HoughCircles(
-        blur, cv2.HOUGH_GRADIENT, dp=1.5, minDist=r_min, param1=100, param2=28, minRadius=r_min, maxRadius=r_max
-    )
-    if circles is not None:
-        seeds += [(x, y, r, r, 0.0) for x, y, r in circles[0][:12]]
-    contours, _ = cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
-    for c in sorted(contours, key=len, reverse=True)[:40]:
-        if len(c) < max(24, r_min):
-            break
-        e = _from_cv(cv2.fitEllipse(c))
-        if 0.5 * r_min <= e[2] <= 1.4 * r_max:
-            seeds.append(e)
+    def fit(edge_img: np.ndarray) -> list[tuple]:
+        edges_xy = np.argwhere(edge_img > 0)[:, ::-1].astype(np.float32)
+        if len(edges_xy) < 24:
+            return []
+        seeds: list[tuple] = []
+        contours, _ = cv2.findContours(edge_img, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
+        for c in sorted(contours, key=len, reverse=True)[:25]:
+            if len(c) < max(24, r_min):
+                break
+            e = _from_cv(cv2.fitEllipse(c))
+            if 0.5 * r_min <= e[2] <= 1.4 * r_max:
+                seeds.append(e)
 
-    def accept(seed: tuple) -> tuple | None:
-        e = _refine(edges_xy, seed)
-        if e is None:
-            return None
-        x, y, a, b, th = e
-        aspect = b / a
-        if not (r_min <= a <= r_max and aspect >= 0.3):
-            return None
-        tilt = abs((np.degrees(th) % 180.0) - 90.0)  # 0 = major axis vertical
-        if aspect < 0.85 and tilt > 50.0:
-            return None
-        sup = ellipse_support(gx, gy, x, y, a, b, th)
-        return (x, y, a, sup, aspect, b, th) if sup >= 0.4 else None
+        def accept(seed: tuple) -> tuple | None:
+            e = _refine(edges_xy, seed)
+            if e is None:
+                return None
+            x, y, a, b, th = e
+            aspect = b / a
+            if not (r_min <= a <= r_max and aspect >= 0.3):
+                return None
+            tilt = abs((np.degrees(th) % 180.0) - 90.0)  # 0 = major axis vertical
+            if aspect < 0.85 and tilt > 50.0:
+                return None
+            sup = ellipse_support(gx, gy, x, y, a, b, th)
+            return (x, y, a, sup, aspect, b, th) if sup >= 0.4 else None
 
-    found = [c for c in map(accept, seeds) if c is not None]
-    # Bumper plates have raised inner rings that fit as well as the rim does. Grow each
-    # hit outward about its own centre and let the refit snap to any larger ring.
-    for x, y, a, _, _, b, th in list(found):
-        for grow in (1.12, 1.25, 1.4, 1.6):
-            c = accept((x, y, a * grow, b * grow, th))
-            if c is not None and c[2] > 1.05 * a:
-                found.append(c)
+        hits = [c for c in map(accept, seeds) if c is not None]
+        if not any(c[3] >= 0.5 for c in hits):  # circle Hough is slow, so only when contours found nothing
+            circles = cv2.HoughCircles(blur, cv2.HOUGH_GRADIENT, dp=2, minDist=r_min, param1=100, param2=28,
+                                       minRadius=r_min, maxRadius=r_max)
+            if circles is not None:
+                hits += [c for c in map(accept, [(x, y, r, r, 0.0) for x, y, r in circles[0][:8]]) if c is not None]
+        # Bumper plates have raised inner rings that fit as well as the rim does. Grow each
+        # hit outward about its own centre and let the refit snap to any larger ring.
+        for x, y, a, _, _, b, th in list(hits):
+            for grow in (1.12, 1.25, 1.4, 1.6):
+                c = accept((x, y, a * grow, b * grow, th))
+                if c is not None and c[2] > 1.05 * a:
+                    hits.append(c)
+        return hits
+
+    # Look at moving edges first: that drops every plate parked on a rack, and most clutter.
+    # Fall back to all edges when nothing convincing is moving (the bar at rest before a lift).
+    found: list[tuple] = []
+    if background is not None:
+        bg = background.blur[y0: y0 + blur.shape[0], x0: x0 + blur.shape[1]]
+        moving = cv2.dilate((cv2.absdiff(blur, bg) > 22).astype(np.uint8), np.ones((7, 7), np.uint8))
+        found = fit(edges * moving)
+    if not any(c[3] >= 0.5 for c in found):
+        found += fit(edges)
 
     # keep the outer rim: drop near-duplicates and rings nested inside a bigger, well-supported one
     found.sort(key=lambda c: -c[2])
@@ -197,7 +270,13 @@ def propose(frame: np.ndarray, prior: Prior) -> np.ndarray:
         if not nested:
             kept.append(c)
     kept.sort(key=lambda c: -c[3])
-    out = np.array([c[:5] for c in kept[:MAX_CANDIDATES]]).reshape(-1, 5)
+    rows = []
+    for x, y, a, sup, aspect, b, th in kept[:MAX_CANDIDATES]:
+        static = 0.0
+        if background is not None:
+            static = float(ellipse_support(background.gx, background.gy, x + x0, y + y0, a, b, th) >= 0.4)
+        rows.append((x, y, a, sup, aspect, static))
+    out = np.array(rows).reshape(-1, 6)
     out[:, 0] = (out[:, 0] + x0) / s
     out[:, 1] = (out[:, 1] + y0) / s
     out[:, 2] /= s
@@ -205,7 +284,7 @@ def propose(frame: np.ndarray, prior: Prior) -> np.ndarray:
 
 
 def _unary(c: np.ndarray, prior: Prior) -> float:
-    cost = 1.0 - c[3]
+    cost = 1.0 - c[3] + 0.6 * c[5]  # things that are part of the empty scene are probably not the bar
     if prior.hands is not None and prior.r_expected:
         d = np.min(np.linalg.norm(prior.hands - c[:2], axis=1)) / prior.r_expected
         cost += 0.4 * max(0.0, d - 1.5)
@@ -214,31 +293,41 @@ def _unary(c: np.ndarray, prior: Prior) -> float:
 
 
 def link(candidates: list[np.ndarray], priors: list[Prior]) -> BarTrack:
-    """Viterbi over per-frame candidates plus a 'not visible' state."""
+    """Viterbi over per-frame candidates plus a 'not visible' state.
+
+    When the hands are known, smoothness is judged on the plate's position *relative to
+    the hands*: the bar being lifted moves with them, while the plates stored on the
+    racks behind the lifter do not, however plate-like they look.
+    """
     n = len(candidates)
     xy = np.full((n, 2), np.nan)
     radius = np.full(n, np.nan)
     aspect = np.full(n, np.nan)
     conf = np.zeros(n)
-    # each state: (cost, x, y, r, back-pointer, candidate index or -1)
-    prev: list[tuple] = [(0.0, np.nan, np.nan, np.nan, -1, -1)]
+    # each state: (cost, x, y, r, back-pointer, candidate index or -1, frame last seen)
+    prev: list[tuple] = [(0.0, np.nan, np.nan, np.nan, -1, -1, -1)]
     history = []
     for t in range(n):
         cur = []
         scale = priors[t].r_expected or (0.5 * (priors[t].r_min + priors[t].r_max))
+        grip = priors[t].grip
         for j, c in enumerate(candidates[t]):
             u = _unary(c, priors[t])
             best_cost, best_i = np.inf, 0
             for i, p in enumerate(prev):
                 trans = 0.0
                 if np.isfinite(p[1]):
-                    d = np.hypot(c[0] - p[1], c[1] - p[2]) / scale
+                    dx, dy = c[0] - p[1], c[1] - p[2]
+                    d = np.hypot(dx, dy) / scale  # the bar at rest stays put...
+                    g0 = priors[p[6]].grip if p[6] >= 0 else None
+                    if grip is not None and g0 is not None:  # ...and in the hands it moves with them
+                        d = min(d, np.hypot(dx - (grip[0] - g0[0]), dy - (grip[1] - g0[1])) / scale)
                     trans = min(6.0, 1.5 * d * d) + 2.0 * abs(np.log(c[2] / p[3]))
                 if p[0] + trans < best_cost:
                     best_cost, best_i = p[0] + trans, i
-            cur.append((best_cost + u, c[0], c[1], c[2], best_i, j))
+            cur.append((best_cost + u, c[0], c[1], c[2], best_i, j, t))
         i = int(np.argmin([p[0] for p in prev]))
-        cur.append((prev[i][0] + MISS_COST, prev[i][1], prev[i][2], prev[i][3], i, -1))
+        cur.append((prev[i][0] + MISS_COST, prev[i][1], prev[i][2], prev[i][3], i, -1, prev[i][6]))
         history.append(cur)
         prev = cur
     k = int(np.argmin([p[0] for p in prev]))
@@ -251,25 +340,71 @@ def link(candidates: list[np.ndarray], priors: list[Prior]) -> BarTrack:
     return BarTrack(xy_px=xy, radius_px=radius, conf=conf, aspect=aspect)
 
 
-def carry_with_hands(bar: BarTrack, pose: PoseTrack, carried_conf: float = 0.35) -> BarTrack:
-    """Fill frames where the plate was not seen using the wrist plus the local wrist-to-plate offset."""
-    seen = np.isfinite(bar.xy_px).all(axis=1)
-    if seen.sum() < 2:
-        return bar
-    side = pose.side()
-    wrist = pose.point(f"{side}_wrist")
-    other = pose.point(f"{'r' if side == 'l' else 'l'}_wrist")
-    wrist = np.where(np.isfinite(wrist), wrist, other)
-    offset = bar.xy_px - wrist
-    offset[~np.isfinite(offset).all(axis=1)] = np.nan
-    if not np.isfinite(offset).any():
-        return bar
-    offset = fill_gaps(offset)
-    xy, conf, radius = bar.xy_px.copy(), bar.conf.copy(), fill_gaps(bar.radius_px)
-    fill = ~seen & np.isfinite(wrist).all(axis=1)
-    xy[fill] = wrist[fill] + offset[fill]
-    conf[fill] = carried_conf
-    return BarTrack(xy_px=xy, radius_px=radius, conf=conf, aspect=bar.aspect)
+def _grip(pose: PoseTrack) -> np.ndarray:
+    """(N, 2) midpoint of the wrists, short gaps filled: where the bar is held."""
+    wrists = [fill_gaps(pose.point(f"{s}_wrist"), max_gap=15) for s in "lr"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmean(wrists, axis=0)
+
+
+def _slow_offset(plate_xy: np.ndarray, grip: np.ndarray, half: int) -> np.ndarray:
+    """Plate-minus-grip, median-filtered over about a second and interpolated through gaps.
+
+    It changes only with perspective as the bar travels, so the slow version is the geometry
+    and whatever is left over frame to frame is keypoint jitter.
+    """
+    off = plate_xy - grip
+    ok = np.isfinite(off).all(axis=1)
+    out = np.full_like(off, np.nan)
+    for t in np.flatnonzero(ok):
+        w = off[max(0, t - half): t + half + 1]
+        out[t] = np.nanmedian(w[np.isfinite(w).all(axis=1)], axis=0)
+    return fill_gaps(out)
+
+
+def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, carried_conf: float = 0.35) -> BarTrack:
+    """One bar track from one or two plate tracks plus the hands.
+
+    Each plate, when seen, places the bar at (plate - its slow offset from the grip): the
+    plate's precise frame-to-frame motion, anchored where the hands hold the bar. With both
+    plates the estimates are averaged, and the scale is taken midway between them, which is
+    the scale at the lifter. Frames with no plate fall back to the wrists alone.
+    """
+    grip = _grip(pose)
+    n = len(grip)
+    est = np.full((len(plates), n, 2), np.nan)
+    for i, pl in enumerate(plates):
+        seen = np.isfinite(pl.xy_px).all(axis=1) & np.isfinite(grip).all(axis=1)
+        if seen.sum() < 5:
+            continue
+        slow = _slow_offset(np.where(seen[:, None], pl.xy_px, np.nan), grip, half=max(3, int(0.5 * fps)))
+        est[i, seen] = pl.xy_px[seen] - slow[seen]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        xy = np.nanmean(est, axis=0)
+        radii = np.array([np.nanmedian(pl.radius_px[pl.conf > 0.5]) if (pl.conf > 0.5).any() else np.nan for pl in plates])
+        aspects = [np.nanmedian(pl.aspect[pl.conf > 0.5]) for pl in plates if pl.aspect is not None and (pl.conf > 0.5).any()]
+    plate_seen = np.isfinite(xy).all(axis=1)
+    conf = np.where(plate_seen, np.nanmax([pl.conf for pl in plates], axis=0), 0.0)
+    fill = ~plate_seen & np.isfinite(grip).all(axis=1)
+    xy[fill], conf[fill] = grip[fill], carried_conf
+    r = float(np.nanmean(radii)) if np.isfinite(radii).any() else np.nan
+    aspect = float(np.nanmean(aspects)) if aspects else 1.0
+    return BarTrack(xy_px=xy, radius_px=np.full(n, r), conf=conf, aspect=np.full(n, aspect))
+
+
+def _link_refined(cands: list[np.ndarray], priors: list[Prior]) -> BarTrack:
+    """Link, then relink keeping only candidates of the size the first pass settled on."""
+    bar = link(cands, priors)
+    seen = bar.conf > 0.5
+    if seen.sum() >= 10:
+        # The clip's own plate size is a far tighter test than a guess from the lifter's height.
+        r_ref = float(np.median(bar.radius_px[seen]))
+        cands = [c[np.abs(np.log(c[:, 2] / r_ref)) < 0.25] if len(c) else c for c in cands]
+        priors = [Prior(0.78 * r_ref, 1.28 * r_ref, p.hands, r_ref, p.grip) for p in priors]
+        bar = link(cands, priors)
+    return drop_inconsistent(bar, priors)
 
 
 def track_bar(
@@ -277,6 +412,8 @@ def track_bar(
     pose: PoseTrack | None = None,
     frame_height: int | None = None,
     progress=None,
+    background: Background | None = None,
+    fps: float = 30.0,
 ) -> BarTrack:
     priors = priors_from_pose(pose) if pose is not None else None
     cands, used = [], []
@@ -286,11 +423,49 @@ def track_bar(
         else:
             hgt = frame_height or frame.shape[0]
             p = Prior(0.04 * hgt, 0.22 * hgt)
-        cands.append(propose(frame, p))
+        cands.append(propose(frame, p, background))
         used.append(p)
         if progress:
             progress(i)
-    bar = link(cands, used)
-    if pose is not None:
-        bar = carry_with_hands(bar, pose)
-    return bar
+    if pose is None:
+        return link(cands, used)
+
+    # Off side-on, both plates are visible, one each side of the hands, and each is hidden or
+    # washed out at different times. Track them separately and fuse; side-on there is only one.
+    def side(sign: int) -> list[np.ndarray]:
+        out = []
+        for c, p in zip(cands, used):
+            if len(c) and p.grip is not None:
+                c = c[sign * (c[:, 0] - p.grip[0]) > 0.4 * p.r_expected]
+            elif len(c):
+                c = c[:0]
+            out.append(c)
+        return out
+
+    whole = _link_refined(cands, used)
+    halves = [_link_refined(side(sign), used) for sign in (-1, 1)]
+    halves = [h for h in halves if (h.conf > 0.5).mean() >= 0.08]
+    plates = halves if len(halves) == 2 or (halves and (halves[0].conf > 0.5).sum() > (whole.conf > 0.5).sum()) else [whole]
+    return fuse_with_hands(plates, pose, fps)
+
+
+def drop_inconsistent(bar: BarTrack, priors: list[Prior], window: int = 15, tol: float = 0.6) -> BarTrack:
+    """Discard detections whose position relative to the hands disagrees with its neighbours in time.
+
+    While the bar is held, plate-minus-grip changes only slowly (with perspective). A detection
+    that breaks from the local median by more than `tol` plate radii is something else.
+    """
+    grip = np.array([p.grip if p.grip is not None else (np.nan, np.nan) for p in priors])
+    offset = bar.xy_px - grip
+    ok = np.isfinite(offset).all(axis=1)
+    r = float(np.nanmedian(bar.radius_px)) if np.isfinite(bar.radius_px).any() else 1.0
+    xy, conf, radius = bar.xy_px.copy(), bar.conf.copy(), bar.radius_px.copy()
+    aspect = bar.aspect.copy() if bar.aspect is not None else None
+    for t in np.flatnonzero(ok):
+        lo, hi = max(0, t - window), min(len(bar), t + window + 1)
+        near = offset[lo:hi][ok[lo:hi]]
+        if len(near) >= 5 and np.linalg.norm(offset[t] - np.median(near, axis=0)) > tol * r:
+            xy[t], conf[t], radius[t] = np.nan, 0.0, np.nan
+            if aspect is not None:
+                aspect[t] = np.nan
+    return BarTrack(xy_px=xy, radius_px=radius, conf=conf, aspect=aspect)

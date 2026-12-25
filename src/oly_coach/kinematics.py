@@ -57,7 +57,9 @@ def facing_direction(pose: PoseTrack) -> int:
         d = np.nanmedian(toe[:, 0] - heel[:, 0]) if np.isfinite(toe[:, 0] - heel[:, 0]).any() else np.nan
         votes.append(d)
     nose = pose.point("nose")[:, 0]
-    hips = np.nanmean([pose.point("l_hip")[:, 0], pose.point("r_hip")[:, 0]], axis=0)
+    with np.errstate(all="ignore"):
+        lh, rh = pose.point("l_hip")[:, 0], pose.point("r_hip")[:, 0]
+        hips = np.where(np.isfinite(lh) & np.isfinite(rh), (lh + rh) / 2, np.where(np.isfinite(lh), lh, rh))
     if np.isfinite(nose - hips).any():
         votes.append(np.nanmedian(nose - hips))
     votes = [v for v in votes if np.isfinite(v)]

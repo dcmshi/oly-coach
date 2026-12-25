@@ -92,3 +92,31 @@ def test_bar_tracker_follows_plate_without_pose():
     err = np.linalg.norm(bar.xy_px[seen] - truth[seen], axis=1)
     assert np.median(err) < 3.0
     assert np.median(bar.radius_px[seen]) == pytest.approx(40, abs=3)
+
+
+@pytest.mark.parametrize(
+    "name, lift, set_number, kg",
+    [
+        ("snatch set 3 @ 135lbs.mp4", "snatch", 3, 61.2),
+        ("tempo clean + jerk set 1 @ 165.mp4", "clean_and_jerk", 1, 74.8),
+        ("pause power snatch set 2 @ 95lbs.mp4", "snatch", 2, 43.1),
+        ("power clean set 4 @ 170lbs.mp4", "clean", 4, 77.1),
+        ("front squat set 8 @ 185lbs.mp4", "front_squat", 8, 83.9),
+        ("back squat set 1 @ 255.mp4", "back_squat", 1, 115.7),
+        ("pause jerk + jerk set 3 @ 155lbs.mp4", "jerk", 3, 70.3),
+        ("clean pull to hip + clean ext set 2 @ 200lbs.mp4", None, 2, 90.7),
+        ("snatch ext set 1.mp4", None, 1, None),
+    ],
+)
+def test_parse_name(name, lift, set_number, kg):
+    from oly_coach.meta import parse_name
+
+    m = parse_name(name)
+    assert m.recognised and m.lift == lift and m.set_number == set_number
+    assert m.load_kg == (pytest.approx(kg, abs=0.1) if kg else None)
+
+
+def test_parse_name_camera_file_is_unrecognised():
+    from oly_coach.meta import parse_name
+
+    assert not parse_name("PXL_20251017_005210921.TS.mp4").recognised

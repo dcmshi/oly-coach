@@ -34,7 +34,7 @@ class Result:
 
 
 HORIZONTAL = {"bar_away_off_floor", "bar_loop_forward", "caught_forward", "small_loop", "bar_path_drift",
-              "jerk_dip_forward", "jump_forward", "jump_back"}
+              "jerk_dip_forward", "jump_forward", "jump_back", "bar_sweep", "bar_path", "trajectory_type"}
 
 
 def analyse(
@@ -66,20 +66,14 @@ def analyse(
         notes.append(f"Detected lift: {lift.replace('_', ' ')} ({why}).")
     if pose is None:
         notes.append("No pose available: horizontal direction assumes the lifter faces image right; body checks skipped.")
-    tracked = float(np.mean(bar.conf > 0.5))
-    unreliable = tracked < 0.7
-    if unreliable:
-        notes.append(
-            f"UNRELIABLE: the plate was found in only {tracked:.0%} of frames, so the bar path is mostly guessed "
-            "from the hands. Do not act on the numbers below. Check overlay.mp4 to see where tracking failed."
-        )
+    unreliable = False  # decided once the reps are known: only frames inside lifts matter
     oblique = k.view_aspect < 0.85
     if oblique:
         off = float(np.degrees(np.arccos(k.view_aspect)))
         notes.append(
             f"Camera is about {off:.0f}° off side-on (the plate appears as an ellipse). Vertical bar metrics hold up; "
-            "horizontal bar travel and joint angles are approximate. Film from directly side-on, at hip height, for "
-            "the full set of checks."
+            "horizontal bar travel cannot be measured reliably from here, so those checks are left out, and joint "
+            "angles are approximate. Film from directly side-on, at hip height, for the full set of checks."
         )
     if height_m and stature is not None:
         stature = height_m
@@ -102,7 +96,7 @@ def analyse(
         reps = segment.jerk_reps(k)
         out.reps = [_finish(i, r, _jerk(r.events, k, stature)) for i, r in enumerate(reps)]
     else:
-        reps = segment.pull_reps(k)
+        reps = segment.pull_reps(k, pose=pose, with_jerk=lift == "clean_and_jerk")
         for i, r in enumerate(reps):
             m, f = _pull(r.events, k, angles, pose, lift)
             if "jerk_end" in r.events:
@@ -112,15 +106,26 @@ def analyse(
             out.reps.append(_finish(i, r, (m, f)))
     if not out.reps:
         out.notes.append("No complete rep was found in the bar trajectory.")
+    in_rep = np.zeros(len(bar), dtype=bool)
+    for r in out.reps:
+        in_rep[r.start: r.end + 1] = True
+    if in_rep.any():
+        tracked = float(np.mean(bar.conf[in_rep] > 0.5))
+        if tracked < 0.3:
+            unreliable = True
+            out.notes.append(
+                f"UNRELIABLE: a plate was found in only {tracked:.0%} of the frames inside lifts, so the bar path "
+                "is essentially the wrist keypoints. Do not act on the numbers below; check overlay.mp4."
+            )
+        elif tracked < 0.7:
+            out.notes.append(f"A plate was visible in {tracked:.0%} of the frames inside lifts; the rest of the bar "
+                             "path follows the hands, which is less precise (a few cm).")
     if unreliable:
         for r in out.reps:
             r.findings = [f for f in r.findings if f.severity == "info"]
-    if oblique:  # horizontal measurements are not trustworthy enough to call faults on
+    if oblique:  # horizontal measurements are not trustworthy enough to judge, well or badly
         for r in out.reps:
-            for f in r.findings:
-                if f.code in HORIZONTAL and f.severity in ("warn", "fault"):
-                    f.severity = "info"
-                    f.message += " (Approximate at this camera angle.)"
+            r.findings = [f for f in r.findings if f.code not in HORIZONTAL]
     return Result(out, k, angles, stature)
 
 

@@ -11,6 +11,7 @@ import numpy as np
 
 from . import report, video
 from .analysis import analyse
+from .meta import parse_name
 from .types import LIFTS, BarTrack, PoseTrack
 
 
@@ -50,9 +51,10 @@ def analyze(args: argparse.Namespace) -> int:
             est = PoseEstimator(mode=args.pose_model, device=args.device)
             print(f"pose: RTMPose ({args.pose_model}) on {est.device}")
             pose = track_lifter(video.frames(src), est, _progress("pose", meta.n_frames))
-        from .trackers.barbell import track_bar
+        from .trackers.barbell import background_model, track_bar
 
-        bar = track_bar(video.frames(src), pose, meta.height, _progress("bar ", meta.n_frames))
+        bar = track_bar(video.frames(src), pose, meta.height, _progress("bar ", meta.n_frames),
+                        background=background_model(src), fps=meta.fps)
         arrays = {"bar_xy": bar.xy_px, "bar_r": bar.radius_px, "bar_conf": bar.conf}
         if bar.aspect is not None:
             arrays["bar_aspect"] = bar.aspect
@@ -60,7 +62,15 @@ def analyze(args: argparse.Namespace) -> int:
             arrays |= {"pose_xy": pose.xy_px, "pose_conf": pose.conf}
         np.savez_compressed(cache, **arrays)
 
-    res = analyse(bar, meta.fps, pose, lift=args.lift, height_m=args.height_cm / 100 if args.height_cm else None)
+    clip = parse_name(src)
+    lift = args.lift or clip.lift
+    res = analyse(bar, meta.fps, pose, lift=lift, height_m=args.height_cm / 100 if args.height_cm else None)
+    if clip.recognised:
+        label = f"From the file name: {clip.exercise}" + (f", set {clip.set_number}" if clip.set_number else "")
+        label += f", {clip.load_text} ({clip.load_kg:.1f} kg)." if clip.load_kg else "."
+        if clip.lift is None and not args.lift:
+            label += " There is no dedicated analysis for this exercise yet, so the lift type below was guessed."
+        res.analysis.notes.insert(0, label)
     md, js = report.write(res, out, title=src.name)
 
     from .viz.plots import summary_figure
@@ -77,11 +87,64 @@ def analyze(args: argparse.Namespace) -> int:
         written.append(log_scene(src, out / "scene.rrd", res, bar, pose, every=args.cloud_every, device=args.device,
                                  spawn=args.show))
 
+    if getattr(args, "quiet", False):
+        print(f"  {res.analysis.lift}: {len(res.analysis.reps)} reps -> {out}")
+        return 0
     print()
     print(report.to_markdown(res, src.name))
     print("wrote:")
     for p in written:
         print(f"  {p}")
+    return 0
+
+
+def batch(args: argparse.Namespace) -> int:
+    """Analyse every video under a folder, using file names for the lift type, and write an index."""
+    import json
+    import traceback
+
+    root = Path(args.folder)
+    out_root = Path(args.out) if args.out else Path("runs") / root.name
+    files = sorted(p for p in root.rglob("*") if p.suffix.lower() in (".mp4", ".mov", ".webm", ".mkv", ".avi"))
+    if args.match:
+        files = [p for p in files if args.match.lower() in str(p.relative_to(root)).lower()]
+    files = files[: args.limit] if args.limit else files
+    rows = []
+    for i, src in enumerate(files, 1):
+        rel = src.relative_to(root)
+        clip = parse_name(src)
+        out = out_root / rel.with_suffix("")
+        print(f"\n[{i}/{len(files)}] {rel}")
+        if clip.recognised and clip.lift is None:
+            rows.append((rel, clip, None, "skipped: no analysis for this exercise yet"))
+            print("  skipped: no analysis for this exercise yet")
+            continue
+        try:
+            if not (out / "analysis.json").exists() or args.retrack:
+                analyze(argparse.Namespace(
+                    video=str(src), out=str(out), lift=None, height_cm=args.height_cm, device=args.device,
+                    pose_model=args.pose_model, no_pose=False, no_video=args.no_video, retrack=args.retrack,
+                    cloud=False, cloud_every=2, show=False, quiet=True))
+            rows.append((rel, clip, json.loads((out / "analysis.json").read_text(encoding="utf-8")), ""))
+        except Exception as e:  # noqa: BLE001 - one bad clip should not stop a whole session
+            traceback.print_exc()
+            rows.append((rel, clip, None, f"failed: {type(e).__name__}: {e}"))
+
+    lines = [f"# {root.name}", "", "| clip | lift | load | reps | peak speed (m/s) | flags | notes |", "|---|---|---|---|---|---|---|"]
+    for rel, clip, d, problem in rows:
+        if d is None:
+            lines.append(f"| {rel.as_posix()} | {clip.exercise} | {clip.load_text} |  |  |  | {problem} |")
+            continue
+        speeds = [r["metrics"].get("peak_velocity_mps", r["metrics"].get("peak_concentric_velocity_mps",
+                  r["metrics"].get("jerk_peak_velocity_mps"))) for r in d["reps"]]
+        flags = sorted({f["code"] for r in d["reps"] for f in r["findings"] if f["severity"] in ("warn", "fault")})
+        note = "UNRELIABLE" if any(n.startswith("UNRELIABLE") for n in d["notes"]) else ""
+        lines.append(f"| [{rel.as_posix()}]({rel.with_suffix('').as_posix()}/report.md) | {d['lift'].replace('_', ' ')} | "
+                     f"{clip.load_text} | {len(d['reps'])} | {', '.join(f'{v:.2f}' for v in speeds if v is not None)} | "
+                     f"{', '.join(flags)} | {note} |")
+    out_root.mkdir(parents=True, exist_ok=True)
+    (out_root / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"\nwrote {out_root / 'index.md'}")
     return 0
 
 
@@ -104,7 +167,18 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--cloud", action="store_true", help="also build a 3D point-cloud recording (scene.rrd) for Rerun")
     a.add_argument("--cloud-every", type=int, default=2, help="use every Nth frame for the point cloud")
     a.add_argument("--show", action="store_true", help="open the Rerun viewer when the recording is ready")
-    a.set_defaults(fn=analyze)
+    a.set_defaults(fn=analyze, quiet=False)
+    b = sub.add_parser("batch", help="analyse every video under a folder; lift types come from the file names")
+    b.add_argument("folder")
+    b.add_argument("--out", help="output root (default runs/<folder name>)")
+    b.add_argument("--match", help="only files whose path contains this text")
+    b.add_argument("--limit", type=int, help="stop after this many files")
+    b.add_argument("--height-cm", type=float)
+    b.add_argument("--device", default="auto")
+    b.add_argument("--pose-model", default="balanced", choices=("lightweight", "balanced", "performance"))
+    b.add_argument("--no-video", action="store_true")
+    b.add_argument("--retrack", action="store_true")
+    b.set_defaults(fn=batch)
     args = p.parse_args(argv)
     return args.fn(args)
 

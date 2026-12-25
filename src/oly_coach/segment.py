@@ -83,12 +83,35 @@ def squat_reps(k: BarKinematics, min_depth_m: float = 0.25) -> list[Rep]:
 # ---------------------------------------------------------------- lifts from the floor
 
 
-def floor_level(k: BarKinematics) -> float:
-    """Bar height when the plates rest on the platform (lowest sustained height)."""
+def hands_height_rel(pose: PoseTrack) -> np.ndarray:
+    """(N,) height of the hands above the ankles as a fraction of standing height. NaN where unknown."""
+    import warnings
+
+    from .trackers.barbell import _grip, stature_px
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ankle = np.nanmean([pose.point("l_ankle")[:, 1], pose.point("r_ankle")[:, 1]], axis=0)
+    return (ankle - _grip(pose)[:, 1]) / stature_px(pose)
+
+
+def floor_level(k: BarKinematics, pose: PoseTrack | None = None) -> float:
+    """Bar height when the plates rest on the platform.
+
+    With pose: the bar's height in the frames where the lifter is set at it, hands at shin
+    level and still. Without: the lowest sustained height in the clip.
+    """
+    if pose is not None:
+        h = hands_height_rel(pose)
+        setup = np.isfinite(h) & (h < 0.25) & (np.abs(k.vy) < 0.05)
+        if setup.sum() >= 5:
+            return float(np.median(k.y[setup]))
     return float(np.percentile(k.y[k.valid] if k.valid.any() else k.y, 2))
 
 
-def pull_reps(k: BarKinematics, min_rise_m: float = 0.6) -> list[Rep]:
+def pull_reps(
+    k: BarKinematics, min_rise_m: float = 0.6, pose: PoseTrack | None = None, with_jerk: bool = True
+) -> list[Rep]:
     """Lifts that start with the bar at rest on the floor (snatch, clean, clean & jerk).
 
     Events:
@@ -101,9 +124,21 @@ def pull_reps(k: BarKinematics, min_rise_m: float = 0.6) -> list[Rep]:
       jerk_dip_start, jerk_dip_bottom, jerk_peak_velocity, jerk_catch, jerk_end
     """
     fps = 1.0 / (k.t[1] - k.t[0])
+    floor = floor_level(k, pose)
+    tol = 0.08 if pose is not None else 0.03
+    on_floor = k.y < floor + tol
+    if pose is not None:  # the bar only counts as at the floor while the lifter's hands are down there too
+        h = hands_height_rel(pose)
+        on_floor &= np.isfinite(h) & (h < 0.3)
+    return [r for r in _pull_reps(k, floor, on_floor, min_rise_m, fps, with_jerk)
+            if k.t[r.events["peak_velocity"]] - k.t[r.events["liftoff"]] >= 0.25
+            and k.y[r.events["peak_height"]] - k.y[r.events["liftoff"]] >= min_rise_m]
+
+
+def _pull_reps(
+    k: BarKinematics, floor: float, on_floor: np.ndarray, min_rise_m: float, fps: float, with_jerk: bool
+) -> list[Rep]:
     n = len(k.y)
-    floor = floor_level(k)
-    on_floor = k.y < floor + 0.03
     high = k.y > floor + min_rise_m
     reps: list[Rep] = []
     i = 0
@@ -113,7 +148,7 @@ def pull_reps(k: BarKinematics, min_rise_m: float = 0.6) -> list[Rep]:
             break
         first_high = int(idx[0]) + i
         # lift-off: the last frame the bar was both near the floor and essentially still
-        at_rest = (k.y < floor + 0.05) & (k.vy < 0.05)
+        at_rest = on_floor & (k.vy < 0.05)
         liftoff = _last_before(at_rest, first_high, _last_before(on_floor, first_high, 0))
         # the attempt ends when the bar is back on the floor, or at the end of the video
         back_down = _first_after(on_floor, first_high, n - 1)
@@ -136,7 +171,7 @@ def pull_reps(k: BarKinematics, min_rise_m: float = 0.6) -> list[Rep]:
         ev["recovery_end"] = rec
 
         end = rec
-        jerk = _find_jerk(k, rec, seg_end, fps)
+        jerk = _find_jerk(k, rec, seg_end, fps) if with_jerk else None
         if jerk:
             ev.update(jerk)
             end = jerk["jerk_end"]
@@ -200,9 +235,9 @@ def classify_lift(k: BarKinematics, pose: PoseTrack | None = None) -> tuple[str,
     whether there is a pause at the shoulders before going overhead, and for
     squats whether the bar sits in front of or behind the shoulders.
     """
-    floor = floor_level(k)
+    floor = floor_level(k, pose)
     travel = float(np.ptp(k.y))
-    pulls = [r for r in pull_reps(k) if _starts_on_floor(k, pose, r.events["liftoff"], floor, travel)]
+    pulls = [r for r in pull_reps(k, pose=pose) if _starts_on_floor(k, pose, r.events["liftoff"], floor, travel)]
     if pulls and travel > 0.6:
         r = pulls[0]
         if "jerk_end" in r.events:
