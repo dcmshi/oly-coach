@@ -62,6 +62,7 @@ def track_lifter(frames: Iterable[np.ndarray], estimator: PoseEstimator, progres
         n = i + 1
         kpts, scores = estimator(frame)
         people = [(k, s_, *_box(k, s_)) for k, s_ in zip(kpts, scores) if (s_ > 0.3).sum() >= 6]
+        people = [person for person in people if person[3] > 1.0]  # a box with no area is not a person
         people.sort(key=lambda person: -person[3])
         taken = set()
         for k, s_, centre, area in people:

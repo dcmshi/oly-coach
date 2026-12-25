@@ -70,8 +70,42 @@ def _trough(y: np.ndarray, start: int, end: int, rebound: float = 0.08) -> int:
 # --------------------------------------------------------------------------- squats
 
 
-def squat_reps(k: BarKinematics, min_depth_m: float = 0.25) -> list[Rep]:
-    """Each rep is top -> bottom -> top; the bottom is a prominent minimum of bar height."""
+def squat_reps(k: BarKinematics, min_depth_m: float = 0.25, pose: PoseTrack | None = None) -> list[Rep]:
+    """Each rep is top -> bottom -> top; the bottom is a prominent minimum of bar height.
+
+    With pose, a rep also has to look like a squat: knees clearly bent at the bottom. That
+    rejects the bar track dipping while the lifter walks to the rack or unracks the bar.
+    """
+    reps = [r for r in _squat_reps(k, min_depth_m)
+            if k.t[r.events["bottom"]] - k.t[r.start] >= 0.35 and k.t[r.end] - k.t[r.events["bottom"]] >= 0.3]
+    if pose is None:
+        return reps
+    knee = _knee_angle(pose)
+    out = []
+    for r in reps:
+        b = r.events["bottom"]
+        near = knee[max(0, b - 3): b + 4]
+        if not np.isfinite(near).any() or np.nanmin(near) < 125.0:  # unknown pose: give the bar the benefit
+            out.append(r)
+    return out
+
+
+def _knee_angle(pose: PoseTrack) -> np.ndarray:
+    """(N,) the more bent of the two knees, in degrees (180 = straight). NaN where neither is seen."""
+    angles = []
+    for s in "lr":
+        hip, knee, ankle = (pose.point(f"{s}_{n}") for n in ("hip", "knee", "ankle"))
+        v1, v2 = hip - knee, ankle - knee
+        cos = np.sum(v1 * v2, axis=1) / (np.linalg.norm(v1, axis=1) * np.linalg.norm(v2, axis=1) + 1e-9)
+        angles.append(np.degrees(np.arccos(np.clip(cos, -1.0, 1.0))))
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return np.nanmin(angles, axis=0)
+
+
+def _squat_reps(k: BarKinematics, min_depth_m: float) -> list[Rep]:
     fps = 1.0 / (k.t[1] - k.t[0])
     bottoms, _ = find_peaks(-k.y, prominence=min_depth_m, distance=max(1, int(0.6 * fps)))
     reps = []
@@ -235,14 +269,24 @@ def _find_jerk(k: BarKinematics, rack: int, seg_end: int, fps: float) -> dict[st
     }
 
 
-def jerk_reps(k: BarKinematics) -> list[Rep]:
-    """Jerks taken from the rack or blocks: the bar starts at shoulder height."""
+def jerk_reps(k: BarKinematics, pose: PoseTrack | None = None) -> list[Rep]:
+    """Jerks taken from the rack or blocks: the bar starts at shoulder height.
+
+    The clip is scanned from start to end. With pose, each candidate must start with the
+    hands at the shoulders and finish with them above the head, which discards the bar
+    track's wanderings while the lifter walks about or unracks.
+    """
     fps = 1.0 / (k.t[1] - k.t[0])
     reps, i, n = [], 0, len(k.y)
+    step = max(1, int(0.5 * fps))
     while i < n - int(0.4 * fps):
         j = _find_jerk(k, i, n - 1, fps)
         if not j:
-            break
+            i += step
+            continue
+        if j["jerk_dip_start"] < i or not _looks_like_jerk(k, pose, j, since=i):
+            i = max(i + step, j["jerk_dip_bottom"])
+            continue
         reps.append(Rep(start=j["jerk_dip_start"], end=j["jerk_end"], events=j))
         # The next jerk starts from the rack again: wait for the bar to come back down to it.
         rack = k.y[j["jerk_dip_start"]]
@@ -251,6 +295,29 @@ def jerk_reps(k: BarKinematics) -> list[Rep]:
             break
         i = j["jerk_end"] + int(back[0])
     return reps
+
+
+def _looks_like_jerk(k: BarKinematics, pose: PoseTrack | None, j: dict[str, int], since: int = 0) -> bool:
+    if k.vy[j["jerk_peak_velocity"]] > 3.5 or k.t[j["jerk_dip_bottom"]] - k.t[j["jerk_dip_start"]] < 0.12:
+        return False  # faster than any jerk: a tracking jump
+    # A jerk ends with the bar well above anywhere it has just been. Coming up out of a squat
+    # looks like a dip and drive too, but only returns the bar to where it started.
+    a = j["jerk_dip_start"]
+    fps = 1.0 / (k.t[1] - k.t[0])
+    before = k.y[max(since, a - int(1.5 * fps)): a + 1]
+    if k.vy[a] < -2 * STILL or k.y[j["jerk_end"]] < float(np.max(before)) + 0.15:
+        return False
+    if pose is None:
+        return True
+    s = pose.side()
+    wrist, shoulder, hip, nose = (fill_gaps(pose.point(n), max_gap=10) for n in
+                                  (f"{s}_wrist", f"{s}_shoulder", f"{s}_hip", "nose"))
+    a, z = j["jerk_dip_start"], j["jerk_end"]
+    if not np.isfinite([wrist[a, 1], shoulder[a, 1], hip[a, 1], wrist[z, 1], nose[z, 1]]).all():
+        return False
+    torso = hip[a, 1] - shoulder[a, 1]
+    racked = torso > 0 and abs(wrist[a, 1] - shoulder[a, 1]) < 0.45 * torso
+    return bool(racked and wrist[z, 1] < nose[z, 1])  # image y grows downward
 
 
 # ------------------------------------------------------------------- classification
@@ -277,14 +344,14 @@ def classify_lift(k: BarKinematics, pose: PoseTrack | None = None) -> tuple[str,
             overhead = total > 1.25
         return ("snatch", "bar went from the floor to overhead in one movement") if overhead else (
             "clean", "bar went from the floor to the shoulders")
-    squats = squat_reps(k)
+    squats = squat_reps(k, pose=pose)
     if squats:
         front = _bar_in_front(k, pose, squats[0].start)
         if front is None:
             return "back_squat", "bar dipped and returned from a standing start (no pose to tell front from back)"
         return ("front_squat", "bar racked in front of the shoulders, elbows forward") if front else (
             "back_squat", "bar carried behind the shoulders")
-    if jerk_reps(k):
+    if jerk_reps(k, pose):
         return "jerk", "bar started at the shoulders and was driven overhead"
     return "back_squat", "could not identify the lift from the bar path; defaulting"
 

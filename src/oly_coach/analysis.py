@@ -89,11 +89,11 @@ def analyse(
 
     out = LiftAnalysis(lift=lift, fps=fps, m_per_px=k.m_per_px, facing=facing, notes=notes)
     if lift in ("back_squat", "front_squat"):
-        reps = segment.squat_reps(k)
+        reps = segment.squat_reps(k, pose=pose)
         out.reps = [_squat(i, r, k, angles, pose, lift) for i, r in enumerate(reps)]
         _squat_set_findings(out)
     elif lift == "jerk":
-        reps = segment.jerk_reps(k)
+        reps = segment.jerk_reps(k, pose)
         out.reps = [_finish(i, r, _jerk(r.events, k, stature)) for i, r in enumerate(reps)]
     else:
         reps = segment.pull_reps(k, pose=pose, with_jerk=lift == "clean_and_jerk")
@@ -110,6 +110,14 @@ def analyse(
     for r in out.reps:
         in_rep[r.start: r.end + 1] = True
     if in_rep.any():
+        r_px = float(np.nanmedian(bar.radius_px)) if np.isfinite(bar.radius_px).any() else 0.0
+        top = bar.xy_px[in_rep, 1]
+        if r_px and np.isfinite(top).any() and np.nanmin(top) < 0.75 * r_px:
+            out.notes.append(
+                "The bar reached the top edge of the frame during a lift, so the plates leave the picture there "
+                "and the top of the lift (lockout, catch height) is not measured reliably. Move the camera back "
+                "or lower so the bar stays in frame overhead."
+            )
         tracked = float(np.mean(bar.conf[in_rep] > 0.5))
         if tracked < 0.3:
             unreliable = True
@@ -373,7 +381,7 @@ def _squat(i: int, r: segment.Rep, k: BarKinematics, ang: JointAngles | None, po
     if main > 4:
         first = int(np.argmax(asc_v[: max(2, main // 2)]))
         low = first + int(np.argmin(asc_v[first: main + 1]))
-        if first < low < main and asc_v[low] < 0.85 * asc_v[first]:
+        if first < low < main and 0.0 < asc_v[low] < 0.85 * asc_v[first]:
             m["sticking_velocity_mps"] = float(asc_v[low])
             m["sticking_height_m"] = float(k.y[b + low] - k.y[b])
             sev = "warn" if asc_v[low] < 0.1 else "info"

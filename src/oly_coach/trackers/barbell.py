@@ -427,7 +427,14 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
     plate_seen = np.isfinite(xy).all(axis=1)
     conf = np.where(plate_seen, np.nanmax([pl.conf for pl in plates], axis=0), 0.0)
     fill = ~plate_seen & np.isfinite(grip).all(axis=1)
-    xy[fill], conf[fill] = grip[fill], carried_conf
+    # Where no plate is seen the bar follows the wrists, shifted by whatever the plates said the
+    # wrists were off by on either side of the gap, so the path has no step where tracking
+    # drops out or resumes.
+    correction = xy - grip
+    correction[~plate_seen] = np.nan
+    correction = fill_gaps(correction, max_gap=int(1.5 * fps)) if plate_seen.any() else correction
+    correction = np.where(np.isfinite(correction), correction, 0.0)
+    xy[fill], conf[fill] = grip[fill] + correction[fill], carried_conf
     r = float(np.nanmean(radii)) if np.isfinite(radii).any() else np.nan
     aspect = float(np.nanmean(aspects)) if aspects else 1.0
     if len(plates) == 2 and np.isfinite(r):
