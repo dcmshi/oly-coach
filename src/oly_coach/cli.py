@@ -52,15 +52,20 @@ def analyze(args: argparse.Namespace) -> int:
             print(f"pose: RTMPose ({args.pose_model}) on {est.device}")
             pose = track_lifter(video.frames(src), est, _progress("pose", meta.n_frames))
         from .trackers.barbell import background_model, track_bar
+        from .trackers.plates import PlateDetector, find_model
 
+        model = None if args.classical else find_model()
+        detector = PlateDetector(model, args.device) if model else None
+        print(f"bar: {'learned plate detector (' + str(model) + ')' if model else 'classical ellipse fitting'}")
         bar = track_bar(video.frames(src), pose, meta.height, _progress("bar ", meta.n_frames),
-                        background=background_model(src), fps=meta.fps)
-        arrays = {"bar_xy": bar.xy_px, "bar_r": bar.radius_px, "bar_conf": bar.conf}
+                        background=background_model(src, detector=detector), fps=meta.fps, detector=detector)
+        arrays: dict[str, np.ndarray] = {"bar_xy": bar.xy_px, "bar_r": bar.radius_px, "bar_conf": bar.conf}
         if bar.aspect is not None:
             arrays["bar_aspect"] = bar.aspect
         if pose is not None:
             arrays |= {"pose_xy": pose.xy_px, "pose_conf": pose.conf}
-        np.savez_compressed(cache, **arrays)
+        # numpy's stub has `allow_pickle: bool` next to **kwds, so any **dict of arrays is rejected
+        np.savez_compressed(cache, **arrays)  # ty: ignore[invalid-argument-type]
 
     clip = parse_name(src)
     lift = args.lift or clip.lift
@@ -124,7 +129,7 @@ def batch(args: argparse.Namespace) -> int:
                 analyze(argparse.Namespace(
                     video=str(src), out=str(out), lift=None, height_cm=args.height_cm, device=args.device,
                     pose_model=args.pose_model, no_pose=False, no_video=args.no_video, retrack=args.retrack,
-                    cloud=False, cloud_every=2, show=False, quiet=True))
+                    cloud=False, cloud_every=2, show=False, quiet=True, classical=False))
             rows.append((rel, clip, json.loads((out / "analysis.json").read_text(encoding="utf-8")), ""))
         except Exception as e:  # noqa: BLE001 - one bad clip should not stop a whole session
             traceback.print_exc()
@@ -139,7 +144,7 @@ def batch(args: argparse.Namespace) -> int:
                   r["metrics"].get("jerk_peak_velocity_mps"))) for r in d["reps"]]
         flags = sorted({f["code"] for r in d["reps"] for f in r["findings"] if f["severity"] in ("warn", "fault")})
         note = "UNRELIABLE" if any(n.startswith("UNRELIABLE") for n in d["notes"]) else ""
-        lines.append(f"| [{rel.as_posix()}]({rel.with_suffix('').as_posix()}/report.md) | {d['lift'].replace('_', ' ')} | "
+        lines.append(f"| [{rel.as_posix()}](<{rel.with_suffix('').as_posix()}/report.md>) | {d['lift'].replace('_', ' ')} | "
                      f"{clip.load_text} | {len(d['reps'])} | {', '.join(f'{v:.2f}' for v in speeds if v is not None)} | "
                      f"{', '.join(flags)} | {note} |")
     out_root.mkdir(parents=True, exist_ok=True)
@@ -150,8 +155,9 @@ def batch(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):  # Windows consoles default to cp1252
-        if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
     p = argparse.ArgumentParser(prog="oly-coach", description=__doc__)
     sub = p.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("analyze", help="track the lifter and bar in a video and write feedback")
@@ -164,6 +170,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--no-pose", action="store_true", help="bar only; skips body checks")
     a.add_argument("--no-video", action="store_true", help="skip the annotated overlay video")
     a.add_argument("--retrack", action="store_true", help="ignore cached tracks")
+    a.add_argument("--classical", action="store_true", help="do not use the learned plate detector even if present")
     a.add_argument("--cloud", action="store_true", help="also build a 3D point-cloud recording (scene.rrd) for Rerun")
     a.add_argument("--cloud-every", type=int, default=2, help="use every Nth frame for the point cloud")
     a.add_argument("--show", action="store_true", help="open the Rerun viewer when the recording is ready")

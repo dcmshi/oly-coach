@@ -1,0 +1,33 @@
+[
+  {
+    "video": "path/to/videos/week 1/snatch set 3 @ 135lbs.mp4",
+    "lift": "snatch",
+    "reps": 3,
+    "notes": ""
+  },
+  {
+    "video": "path/to/videos/week 1/tempo clean + jerk set 1 @ 165.mp4",
+    "lift": "clean_and_jerk",
+    "reps": 2,
+    "notes": "second rep: jerk missed forward"
+  },
+  {
+    "video": "path/to/videos/week 1/back squat set 1 @ 255.mp4",
+    "lift": "back_squat",
+    "reps": 5,
+    "notes": "camera about 45 degrees off side-on",
+    "height_cm": 172
+  },
+  {
+    "video": "path/to/videos/week 1/snatch ext set 1.mp4",
+    "lift": null,
+    "reps": null,
+    "notes": "extension: no analysis for this exercise yet, kept to check it does not crash"
+  },
+  {
+    "video": "clips/PXL_20251017_005210921.mp4",
+    "lift": "front_squat",
+    "reps": 4,
+    "notes": "relative paths are relative to this file"
+  }
+]

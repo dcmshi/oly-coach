@@ -23,7 +23,8 @@ PHASES = {
 
 
 def speed_colour(v: float) -> tuple[int, int, int]:
-    return tuple(int(c) for c in _LUT[int(np.clip(v / MAX_SPEED, 0, 1) * 255)])
+    b, g, r = (int(c) for c in _LUT[int(np.clip(v / MAX_SPEED, 0, 1) * 255)])
+    return b, g, r
 
 
 def _phase(events: dict[str, int], frame: int) -> str:
@@ -53,7 +54,7 @@ def render(
     # smoothed pixel path, rebuilt from the metric trajectory so overlay and metrics agree
     first = int(np.argmax(k.valid))
     origin = bar.xy_px[first]
-    px = np.stack([origin[0] + k.x * k.facing / k.m_per_px, origin[1] - k.y / k.m_per_px], axis=1)
+    px = np.stack([origin[0] + k.x * k.view_aspect * k.facing / k.m_per_px, origin[1] - k.y / k.m_per_px], axis=1)
     px = px - (px[first] - origin)
     speed = k.speed
     rep_of = np.full(len(px), -1)

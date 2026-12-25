@@ -1,0 +1,131 @@
+# Filming
+
+The analysis depends on how the clip was filmed. This page lists what to do and why, with the reason
+taken from the code.
+
+## Checklist
+
+| do this | why |
+|---|---|
+| Film from directly side-on | Horizontal bar travel and joint angles are measured in the image plane. They are only correct when the image plane is the plane the lift happens in. |
+| Put the camera at about hip height, level | The tracker expects the plate's long axis to be near vertical, and one scale is used for the whole bar path. A level camera at mid-height keeps both assumptions close to true. |
+| Use a tripod or prop the phone. Do not move it | The camera is assumed to be fixed. Bar positions are compared in pixels across the clip, and the background model is a median over the clip. |
+| Keep the whole lift in frame, including the bar overhead | The bar path is clipped otherwise. The snatch/clean decision checks whether the wrists end above the head. |
+| Keep both feet in frame | Ankles, heels and toes are used for standing height, the floor level, which way the lifter faces, and foot displacement. |
+| Keep the head in frame while standing | Standing height in pixels is measured from ankles to the top of the head. |
+| Use full-size 450 mm plates and keep the camera-side plate visible | The plate is the ruler. Its apparent size sets metres per pixel. |
+| Include the start and the end | For lifts from the floor, a moment with the bar at rest on the platform and the hands on it. For squats and jerks, standing still before and after. |
+| Make the lifter the largest person in frame | With several people in shot, the lifter is taken to be the person who is biggest in frame for longest. |
+
+## Why each point matters
+
+### Side-on
+
+`kinematics.bar_kinematics` turns the plate's pixel track into metres. Vertical travel is pixels times
+scale. Horizontal travel is pixels times scale, divided by the plate's width-to-height ratio to undo
+foreshortening. That correction is a rough one, so the code does not rely on it for judgements (see
+[below](#what-degrades-at-oblique-angles)).
+
+`kinematics.joint_angles` computes knee, hip, elbow and ankle angles and torso and shin lean from the 2D
+keypoints of the camera-side limbs. These are angles as projected on the image. Side-on they match the
+sagittal-plane angles. From any other direction they do not.
+
+### Static camera
+
+Nothing compensates for camera motion. A pan or a shake moves the bar track by the same amount and shows
+up as bar movement. The background model in `trackers/barbell.background_model` is the median of 40
+frames spread through the clip. It is used to tell the moving bar from plates stored on racks, and it is
+only meaningful if the camera did not move.
+
+### Whole lift and feet in frame
+
+- `trackers/barbell.stature_px` measures standing height from the ankles to the head keypoint. It sets
+  the expected plate size before any plate has been found.
+- `segment.floor_level` finds the bar height at rest from frames where the hands are at shin level
+  (relative to the ankles) and the bar is still.
+- `kinematics.facing_direction` decides which way the lifter faces from toe-versus-heel position and
+  nose-versus-hip position.
+- The foot displacement metric uses the camera-side heel at lift-off and at the catch.
+- The snatch/clean decision checks whether the camera-side wrist is above the nose at the end of the
+  recovery.
+
+### Full-size plates, visible
+
+`kinematics.metres_per_pixel` takes the median plate radius over confident frames and assumes the
+diameter is 450 mm. Every distance and speed in the report depends on that number.
+
+- With smaller plates (technique plates, change plates only) every distance and speed is overstated.
+- The tracker looks for a plate of roughly the size a 450 mm plate should have given the lifter's pixel
+  height. A much smaller plate may not be found at all.
+- If the plate is hidden (behind a rack, a person, or the lifter), the bar position falls back to the
+  midpoint of the wrists. That is less precise. The report says how many frames had a plate, and marks
+  the run `UNRELIABLE` below 30%.
+
+The report has a sanity check: if the plate scale implies a lifter shorter than 1.45 m or taller than
+2.05 m, a `Scale check` note is added.
+
+### Start and end of the clip
+
+Rep detection looks for the bar at rest:
+
+- Snatch, clean, clean & jerk: lift-off is the last frame the bar was near the floor and still. Start
+  recording before the lifter pulls, and keep recording until they stand still with the bar.
+- Squat: a rep runs from where the descent begins to where the ascent ends, so the lifter should stand
+  still briefly before and after.
+- Jerk from the rack: the bar must start at the shoulders and end overhead and still.
+
+## What degrades at oblique angles
+
+The code estimates the camera angle from the plate. A plate seen from the side is a circle. Seen from an
+angle it is an ellipse whose long axis is still the full diameter. The ratio of short to long axis is
+the cosine of the angle away from side-on.
+
+When that ratio is below 0.85 (about 32° or more off side-on), the report adds a `Camera is about N° off
+side-on` note and the following changes apply.
+
+### Horizontal bar checks are withheld
+
+Findings that depend on horizontal bar or foot travel are removed from the report, good and bad alike:
+
+| removed findings |
+|---|
+| `trajectory_type`, `bar_sweep`, `bar_away_off_floor`, `bar_loop_forward`, `caught_forward`, `small_loop` |
+| `bar_path`, `bar_path_drift` |
+| `jerk_dip_forward` |
+| `jump_forward`, `jump_back` |
+
+The underlying metrics (for example `rearward_sweep_m`, `net_horizontal_m`) are still listed in the
+metric table. Treat them as approximate.
+
+Vertical bar metrics (heights, drops, speeds, timings) are still judged. The plate's long axis keeps its
+true length at any angle, so the vertical scale holds.
+
+### Body measurements need `--height-cm`
+
+At an angle, the camera-side plate is closer to the lens than the lifter is. The plate scale is then too
+small for the lifter's body, and body measurements in metres come out wrong. This affects:
+
+- `foot_displacement_m`
+- `hip_below_knee_m` (squat depth)
+- the knee height used to decide when the bar has passed the knee
+- the lifter height, and so `jerk_dip_depth_pct_stature`
+
+Pass the lifter's real height:
+
+```
+uv run oly-coach analyze lift.mp4 --height-cm 175
+```
+
+Body measurements then use `height / standing height in pixels` as their scale. Bar metrics are not
+affected by this flag.
+
+When both plates are visible and tracked (which happens off side-on), the scale is taken midway between
+them, which is the scale at the lifter. The flag is still the more direct fix.
+
+### Joint angles are approximate
+
+Joint angles are computed in the image. At an angle they are distorted, and the code does not correct
+them. Checks built on them (`early_arm_bend`, `hips_rise_early`, `press_out`, `hips_shoot_up`,
+`torso_forward`) still run, so read them with caution on an oblique clip. Even side-on, markerless joint
+angles differ from marker-based ones by roughly 10-15° in the snatch (Thiele et al. 2024), which is why
+these checks use wide margins.

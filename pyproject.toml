@@ -28,7 +28,11 @@ requires = ["uv_build>=0.10.0,<0.11.0"]
 build-backend = "uv_build"
 
 [dependency-groups]
-dev = ["pytest>=9.2.0", "ruff>=0.17.8"]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
+]
 
 [tool.uv]
 # rtmlib depends on plain `onnxruntime`, which shadows onnxruntime-directml when
@@ -37,6 +41,56 @@ override-dependencies = ["onnxruntime>=1.20; sys_platform != 'win32'"]
 
 [tool.ruff]
 line-length = 120
+target-version = "py312"
+# Lint only. The code is deliberately hand-laid-out (aligned tables, packed argument
+# lists), so `ruff format` is not used and must not be added to CI without reformatting.
+extend-exclude = ["data", "models", "runs", "samples"]
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "BLE",  # blind except (the one deliberate case carries a noqa)
+    "SIM",  # simplifications
+    "C4",   # comprehensions
+    "PIE",  # misc. redundancies
+    "PERF", # avoidable per-iteration overhead
+    "NPY",  # numpy deprecations and legacy RNG
+    "RUF",  # ruff's own rules
+]
+ignore = [
+    # No formatter wraps lines here, and ~25 hand-laid-out lines sit a few characters
+    # over 120. The limit stays as guidance, not a gate.
+    "E501",
+    # zip(strict=True) raises where zip() used to truncate: a behaviour change in
+    # numerical code, not a lint fix. Revisit call site by call site, with tests.
+    "B905",
+    # Single-letter names (l, I, O) are ordinary maths notation in this code.
+    "E741",
+    # Report text and comments use real typographic characters on purpose
+    # (the report's check and cross icons, en dashes, multiplication signs, degree signs).
+    "RUF001",
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ty.src]
+# training/ is checked too, but its heavy dependencies (torch, torchvision,
+# transformers) live in training/.venv, not in this environment: see the override.
+include = ["src", "training"]
+
+[tool.ty.environment]
+python-version = "3.12"
+
+[[tool.ty.overrides]]
+include = ["training/**"]
+
+[tool.ty.overrides.rules]
+import-not-found = "ignore"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -14,7 +14,8 @@ _EXERCISES: list[tuple[str, str | None]] = [
     (r"press in split", None),
     (r"snatch push press", None),
     (r"\b(ext|extension|pull)\b", None),  # pulls and extensions: bar never goes overhead or to the rack
-    (r"clean\s*(\+|and|&)\s*jerk", "clean_and_jerk"),
+    (r"overhead squat|snatch balance", None),
+    (r"clean\s*(\+|and|&)?\s*jerk|\bc\s*&\s*j\b", "clean_and_jerk"),
     (r"push press", "jerk"),
     (r"jerk", "jerk"),
     (r"snatch", "snatch"),
@@ -37,7 +38,7 @@ class ClipMeta:
 
 
 def parse_name(path: str | Path, unit: str = "lb") -> ClipMeta:
-    stem = Path(path).stem.lower().strip()
+    stem = re.sub(r"[_\-]+", " ", Path(path).stem.lower()).strip()  # snatch_set_2 reads like 'snatch set 2'
     load_kg, load_text = None, ""
     m = re.search(r"@\s*(\d+(?:\.\d+)?)\s*(lbs?|kgs?)?", stem)
     if m:

@@ -51,6 +51,22 @@ def _ascent_end(vy: np.ndarray, bottom: int, hi: int) -> int:
     return i
 
 
+def _trough(y: np.ndarray, start: int, end: int, rebound: float = 0.08) -> int:
+    """Lowest point after `start` before the bar climbs `rebound` metres back above it.
+
+    Used for the catch: the bar's low point in the receiving position. Looking for a real
+    rebound, not the first frame the bar stops falling, keeps tracker jitter at the top of
+    the pull from being mistaken for the catch.
+    """
+    low = start
+    for i in range(start, end + 1):
+        if y[i] < y[low]:
+            low = i
+        elif y[i] > y[low] + rebound:
+            break
+    return low
+
+
 # --------------------------------------------------------------------------- squats
 
 
@@ -62,6 +78,13 @@ def squat_reps(k: BarKinematics, min_depth_m: float = 0.25) -> list[Rep]:
     for b in bottoms:
         start = _descent_start(k.vy, int(b))
         end = _ascent_end(k.vy, int(b), len(k.y) - 1)
+        # A heavy rep can slow almost to a stop at the sticking point. If the bar gets back to
+        # where it started, the ascent ends there, not at the first slow frame on the way up.
+        top = np.flatnonzero(k.y[int(b):] >= k.y[start] - 0.05)
+        if len(top) and int(b) + int(top[0]) > end:
+            end = int(b) + int(top[0])
+            while end < len(k.y) - 1 and k.vy[end] >= STILL:
+                end += 1
         if k.y[start] - k.y[b] < min_depth_m or k.y[end] - k.y[b] < 0.5 * min_depth_m:
             continue
         asc = slice(b, end + 1)
@@ -121,7 +144,7 @@ def pull_reps(
       catch          lowest bar position in the receiving squat
       recovery_end   lifter standing with the bar (overhead or racked)
     and for a clean & jerk additionally:
-      jerk_dip_start, jerk_dip_bottom, jerk_peak_velocity, jerk_catch, jerk_end
+      jerk_dip_start, jerk_dip_bottom, jerk_peak_velocity, jerk_peak_height, jerk_catch, jerk_end
     """
     fps = 1.0 / (k.t[1] - k.t[0])
     floor = floor_level(k, pose)
@@ -161,7 +184,7 @@ def _pull_reps(
         ph = _first_after(k.vy <= 0, pv, seg_end)
         ev["peak_height"] = ph
         # catch: bar stops descending after the turnover
-        catch = _first_after(k.vy >= 0, ph + 1, seg_end)
+        catch = _trough(k.y, ph, seg_end)
         if k.y[ph] - k.y[catch] < 0.01:  # caught high with no measurable drop (power/muscle variant)
             catch = ph
         ev["catch"] = catch
@@ -197,7 +220,7 @@ def _find_jerk(k: BarKinematics, rack: int, seg_end: int, fps: float) -> dict[st
     dip_start = _descent_start(k.vy, dip_bottom, rack)
     pv = dip_bottom + int(np.argmax(k.vy[dip_bottom:drive_pass + int(0.3 * fps) + 1]))
     ph = _first_after(k.vy <= 0, pv, seg_end)
-    catch = _first_after(k.vy >= 0, ph + 1, seg_end)
+    catch = _trough(k.y, ph, seg_end, rebound=0.05)
     if k.y[ph] - k.y[catch] < 0.01:
         catch = ph
     rising = _first_after(k.vy > STILL, catch, seg_end)
@@ -221,7 +244,12 @@ def jerk_reps(k: BarKinematics) -> list[Rep]:
         if not j:
             break
         reps.append(Rep(start=j["jerk_dip_start"], end=j["jerk_end"], events=j))
-        i = j["jerk_end"] + int(0.5 * fps)
+        # The next jerk starts from the rack again: wait for the bar to come back down to it.
+        rack = k.y[j["jerk_dip_start"]]
+        back = np.flatnonzero(k.y[j["jerk_end"]:] < rack + 0.08)
+        if not len(back):
+            break
+        i = j["jerk_end"] + int(back[0])
     return reps
 
 

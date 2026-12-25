@@ -1,20 +1,17 @@
-"""Track the camera-side plate (the bar end) through a video.
+"""Track the barbell through a video by finding its plates.
 
-No trained detector is needed: each frame proposes circle candidates in the
-size range a 450 mm plate should have, scores them by how much image edge
-actually lies on the circle, and a Viterbi pass picks the smoothest
-well-supported sequence. When pose is available the hands narrow the search
-(the lifter is always holding the bar) and carry the track through frames
-where motion blur hides the plate.
-
-The interface is `BarTrack` in and out, so a learned plate detector can replace
-`propose` later without touching anything downstream.
+Each frame proposes plate candidates, either from the learned detector (trackers/plates.py)
+when a model is present, or with no trained model at all: ellipses fitted to image edges in
+the size range a 450 mm plate should have, scored by how much edge lies on them. A Viterbi
+pass links candidates into smooth tracks, judged relative to the hands (the lifter is
+holding the bar), one track per side of the grip. The plate tracks and the wrists are then
+fused into one bar-centre track.
 """
 
 from __future__ import annotations
 
 import warnings
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 import cv2
@@ -26,6 +23,7 @@ from ..types import BarTrack, PoseTrack
 WORK_SIDE = 960  # detection runs on frames downscaled to this long side
 MAX_CANDIDATES = 8
 MISS_COST = 1.2
+PLATE_SEPARATION_M = 1.36  # centre to centre of the innermost plates on an Olympic bar
 _ANGLES = np.linspace(0, 2 * np.pi, 64, endpoint=False)
 _COS, _SIN = np.cos(_ANGLES), np.sin(_ANGLES)
 
@@ -140,6 +138,8 @@ class Background:
     gx: np.ndarray
     gy: np.ndarray
     blur: np.ndarray  # the smoothed grey image itself, for telling moving pixels from still ones
+    bgr: np.ndarray | None = None  # colour median at full resolution, for the learned detector
+    plates: np.ndarray | None = None  # plates the learned detector finds in the empty scene
 
 
 def _work_gray(frame: np.ndarray) -> tuple[np.ndarray, float]:
@@ -151,24 +151,63 @@ def _work_gray(frame: np.ndarray) -> tuple[np.ndarray, float]:
     return gray, s
 
 
-def background_model(path, samples: int = 40) -> Background | None:
+def background_model(path, samples: int = 40, detector=None) -> Background | None:
     """Median of frames spread through the clip: what the fixed camera sees when nothing moves.
 
     Plates stored on racks are in it; the bar being lifted is not (except where it rests).
     """
     cap = cv2.VideoCapture(str(path))
     n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    grays = []
+    grays, colour = [], []
     for i in np.linspace(0, max(0, n - 1), min(samples, max(1, n))).astype(int):
         cap.set(cv2.CAP_PROP_POS_FRAMES, int(i))
         ok, frame = cap.read()
         if ok:
             grays.append(_work_gray(frame)[0])
+            if detector is not None:
+                colour.append(frame)
     cap.release()
     if len(grays) < 5:
         return None
     blur = cv2.GaussianBlur(np.median(np.stack(grays), axis=0).astype(np.uint8), (0, 0), 1.5)
-    return Background(cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3), blur)
+    bg = Background(cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3), blur)
+    if detector is not None:
+        bg.bgr = np.median(np.stack(colour[::2]), axis=0).astype(np.uint8)
+        bg.plates = detector(bg.bgr)
+    return bg
+
+
+def _box_iou(a: Sequence[float] | np.ndarray, b: Sequence[float] | np.ndarray) -> float:
+    """IoU of two (cx, cy, w, h) boxes."""
+    ax0, ay0, ax1, ay1 = a[0] - a[2] / 2, a[1] - a[3] / 2, a[0] + a[2] / 2, a[1] + a[3] / 2
+    bx0, by0, bx1, by1 = b[0] - b[2] / 2, b[1] - b[3] / 2, b[0] + b[2] / 2, b[1] + b[3] / 2
+    inter = max(0.0, min(ax1, bx1) - max(ax0, bx0)) * max(0.0, min(ay1, by1) - max(ay0, by0))
+    return inter / (a[2] * a[3] + b[2] * b[3] - inter + 1e-9)
+
+
+def propose_learned(frame: np.ndarray, prior: Prior, detector, background: Background | None = None) -> np.ndarray:
+    """Same output as `propose`, from the learned plate detector.
+
+    A plate's box is as tall as the plate's diameter (its ellipse's major axis is near
+    vertical) and as wide as the foreshortened one, so height/2 is the radius and
+    width/height the aspect. A detection that coincides with a plate found in the empty
+    scene is flagged static: it is parked on a rack, or the bar has not moved yet.
+    """
+    rows = []
+    for cx, cy, w, h, score in detector(frame):
+        a = max(w, h) / 2
+        if not prior.r_min <= a <= prior.r_max:
+            continue
+        far = prior.hands is not None and prior.r_expected and (
+            np.min(np.linalg.norm(prior.hands - (cx, cy), axis=1)) > 3.5 * prior.r_expected
+        )
+        if far:
+            continue
+        static = 0.0
+        if background is not None and background.plates is not None:
+            static = float(any(_box_iou((cx, cy, w, h), b) > 0.5 for b in background.plates))
+        rows.append((cx, cy, a, 0.5 + 0.5 * score, min(w, h) / max(w, h), static))
+    return np.array(rows, dtype=float).reshape(-1, 6)
 
 
 def propose(frame: np.ndarray, prior: Prior, background: Background | None = None) -> np.ndarray:
@@ -391,6 +430,14 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
     xy[fill], conf[fill] = grip[fill], carried_conf
     r = float(np.nanmean(radii)) if np.isfinite(radii).any() else np.nan
     aspect = float(np.nanmean(aspects)) if aspects else 1.0
+    if len(plates) == 2 and np.isfinite(r):
+        # Two plates side by side in the image means the bar is seen end-on to some degree:
+        # their separation is the bar's sleeve-to-sleeve length times the sine of that angle.
+        # This is a sturdier measure of the viewing angle than the shape of one plate.
+        both = np.isfinite(plates[0].xy_px[:, 0]) & np.isfinite(plates[1].xy_px[:, 0])
+        if both.sum() >= 5:
+            sep_m = float(np.median(np.abs(plates[0].xy_px[both, 0] - plates[1].xy_px[both, 0]))) * 0.225 / r
+            aspect = min(aspect, float(np.cos(np.arcsin(np.clip(sep_m / PLATE_SEPARATION_M, 0.0, 1.0)))))
     return BarTrack(xy_px=xy, radius_px=np.full(n, r), conf=conf, aspect=np.full(n, aspect))
 
 
@@ -414,6 +461,7 @@ def track_bar(
     progress=None,
     background: Background | None = None,
     fps: float = 30.0,
+    detector=None,
 ) -> BarTrack:
     priors = priors_from_pose(pose) if pose is not None else None
     cands, used = [], []
@@ -423,7 +471,7 @@ def track_bar(
         else:
             hgt = frame_height or frame.shape[0]
             p = Prior(0.04 * hgt, 0.22 * hgt)
-        cands.append(propose(frame, p, background))
+        cands.append(propose_learned(frame, p, detector, background) if detector else propose(frame, p, background))
         used.append(p)
         if progress:
             progress(i)
@@ -442,10 +490,20 @@ def track_bar(
             out.append(c)
         return out
 
+    def travels(track: BarTrack) -> bool:
+        """The bar gets lifted; a plate parked on a rack near the lifter never moves."""
+        seen = track.conf > 0.5
+        if seen.sum() < 5:
+            return False
+        r = float(np.median(track.radius_px[seen]))
+        lo, hi = np.percentile(track.xy_px[seen], [5, 95], axis=0)
+        return bool(np.max(hi - lo) > 0.5 * r)
+
     whole = _link_refined(cands, used)
     halves = [_link_refined(side(sign), used) for sign in (-1, 1)]
-    halves = [h for h in halves if (h.conf > 0.5).mean() >= 0.08]
+    halves = [h for h in halves if (h.conf > 0.5).mean() >= 0.08 and travels(h)]
     plates = halves if len(halves) == 2 or (halves and (halves[0].conf > 0.5).sum() > (whole.conf > 0.5).sum()) else [whole]
+    plates = [t for t in plates if travels(t)] or plates
     return fuse_with_hands(plates, pose, fps)
 
 

@@ -25,8 +25,7 @@ def to_markdown(res: Result, title: str = "") -> str:
     if res.stature_m:
         lines.append(f"  \n**Lifter height implied by that scale:** {res.stature_m:.2f} m")
     lines.append("")
-    for note in an.notes:
-        lines.append(f"> {note}")
+    lines.extend(f"> {note}" for note in an.notes)
     for r in an.reps:
         lines += ["", f"## Rep {r.index}", ""]
         for f in sorted(r.findings, key=lambda f: ORDER[f.severity]):

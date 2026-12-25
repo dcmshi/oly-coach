@@ -141,7 +141,7 @@ def log_scene(
     z_plate = np.full(len(bar), fx * (PLATE_DIAMETER_M / 2) / (r_typ * s))
     first = int(np.argmax(k.valid))
     origin = bar.xy_px[first]
-    path_px = np.stack([origin[0] + k.x * k.facing / k.m_per_px, origin[1] - k.y / k.m_per_px], axis=1)
+    path_px = np.stack([origin[0] + k.x * k.view_aspect * k.facing / k.m_per_px, origin[1] - k.y / k.m_per_px], axis=1)
     path_px = (path_px - (path_px[first] - origin)) * s
     path3d = np.stack([(path_px[:, 0] - K[0, 2]) / fx * z_plate, (path_px[:, 1] - K[1, 2]) / fy * z_plate, z_plate], axis=1)
     rep_of = np.full(len(k.y), -1)

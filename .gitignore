@@ -6,3 +6,10 @@ __pycache__/
 runs/
 samples/
 *.rrd
+data/
+models/
+training/.venv/
+testbed/manifest.json
+testbed/manifest.*.json
+!testbed/manifest.example.json
+testbed/out/

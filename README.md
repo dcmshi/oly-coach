@@ -14,7 +14,11 @@ have been run on two real clips so far; see [Known limits](#known-limits).
 uv sync
 uv run oly-coach analyze path/to/lift.mp4                 # report, plot, overlay video
 uv run oly-coach analyze path/to/lift.mp4 --cloud --show  # also the 3D scene, opened in Rerun
+uv run oly-coach batch path/to/folder                     # every video under a folder, plus an index
 ```
+
+`batch` reads the lift type, set and load from file names such as `snatch set 3 @ 60kg.mp4` and writes
+`index.md` with one row per clip. See [docs/usage.md](docs/usage.md).
 
 Outputs go to `runs/<video name>/`:
 
@@ -27,10 +31,23 @@ Outputs go to `runs/<video name>/`:
 | `scene.rrd` | metric point cloud + 3D skeleton + 3D bar path; open with `uv run rerun scene.rrd` |
 
 Useful flags: `--lift snatch` (skip auto-detection), `--height-cm 175` (lifter height, improves body
-measurements when the camera is not side-on), `--device cpu`, `--retrack`.
+measurements when the camera is not side-on), `--device cpu`, `--retrack`. The full list is in
+[docs/usage.md](docs/usage.md).
 
 **Filming:** tripod, directly side-on, about hip height, whole lift and both feet in frame, full-size
-(450 mm) plates. The plate is the ruler, so it has to be visible.
+(450 mm) plates. The plate is the ruler, so it has to be visible. The reasons, and what is lost at
+other angles, are in [docs/filming.md](docs/filming.md).
+
+## Documentation
+
+| page | what it covers |
+|---|---|
+| [Usage](docs/usage.md) | Install, `analyze` and `batch` with every flag, outputs, file-name metadata, opening the 3D scene |
+| [Filming](docs/filming.md) | How to film a lift, and what degrades at oblique angles |
+| [How it works](docs/how-it-works.md) | The pipeline stage by stage |
+| [Metrics and findings](docs/metrics.md) | Every metric and finding, with thresholds and sources |
+| [Training the plate detector](docs/training-plate-detector.md) | Training the optional learned plate detector on your own footage |
+| [Development](docs/development.md) | Repo layout, tests, lint and type checks, adding a lift or a rule |
 
 ## How it works
 
@@ -43,6 +60,12 @@ measurements when the camera is not side-on), `--device cpu`, `--retrack`.
 | Lift type | rules: where the bar starts, whether it ends overhead, whether it pauses at the shoulders, elbow position for front vs back squat |
 | Feedback | rules on computed kinematics, compared with published elite values where they exist |
 | 3D | Depth Anything 3 (Apache-2.0 ONNX) per frame; one focal length per clip, background-aligned scale, absolute scale from the plate; viewed in Rerun |
+
+**Optional learned plate detector.** The default bar tracker needs no trained model. If you train a
+plate detector on your own footage (`training/`, see
+[docs/training-plate-detector.md](docs/training-plate-detector.md)) and put it at `models/plates.onnx`,
+it replaces the per-frame ellipse fitting; linking and everything downstream stay the same. No trained
+model is shipped. `--classical` ignores a model that is present.
 
 Everything runs on ONNX Runtime, using DirectML on Windows, so it works on AMD, Intel and NVIDIA
 GPUs alike. All model weights used are Apache-2.0.
@@ -80,6 +103,8 @@ Bar path type (Cunanan types 1-3) is reported and never penalised: elite lifters
 
 1. A trained plate detector (RF-DETR, Apache-2.0, exported to ONNX), with labels bootstrapped from
    SAM 3 text prompts. This replaces `propose()` in `trackers/barbell.py`; nothing else changes.
+   A first, simpler version exists today as an opt-in: a small CenterNet-style detector you train
+   yourself on auto-labelled frames (see [docs/training-plate-detector.md](docs/training-plate-detector.md)).
 2. Validate bar speed and path against a reference (linear transducer or a marker-based clip).
 3. Camera-motion compensation for handheld clips.
 4. Optional LLM pass that phrases the computed findings as coaching cues. Published results say
@@ -90,5 +115,8 @@ Bar path type (Cunanan types 1-3) is reported and never penalised: elite lifters
 
 ```
 uv run pytest
-uv run ruff check src tests
+uv run ruff check
+uv run ty check
 ```
+
+See [docs/development.md](docs/development.md).

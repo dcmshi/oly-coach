@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import cast
 
 import numpy as np
 
@@ -15,7 +16,7 @@ def pick_device(device: str = "auto") -> str:
     from rtmlib.tools import base
 
     ort.set_default_logger_severity(3)  # hide "some nodes not assigned to the preferred provider" chatter
-    settings = base.RTMLIB_SETTINGS["onnxruntime"]
+    settings = cast("dict[str, str]", base.RTMLIB_SETTINGS["onnxruntime"])
     settings.setdefault("directml", "DmlExecutionProvider")
     if device != "auto":
         return device

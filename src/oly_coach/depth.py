@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 
 import cv2
 import numpy as np
@@ -33,8 +34,8 @@ class DepthEstimator:
         if device == "auto":
             providers = [p for p in ("CUDAExecutionProvider", "DmlExecutionProvider") if p in available]
         else:
-            providers = [wanted[device]]
-        self.session = ort.InferenceSession(str(model_path(size)), providers=providers + ["CPUExecutionProvider"])
+            providers = [wanted.get(device, "CPUExecutionProvider")]
+        self.session = ort.InferenceSession(str(model_path(size)), providers=[*providers, "CPUExecutionProvider"])
         self.long_side = long_side
 
     def __call__(self, frame_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -47,7 +48,8 @@ class DepthEstimator:
         nh, nw = max(PATCH, round(h * s / PATCH) * PATCH), max(PATCH, round(w * s / PATCH) * PATCH)
         img = cv2.resize(frame_bgr, (nw, nh), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(np.float32) / 255.0
         x = ((img - _MEAN) / _STD).transpose(2, 0, 1)[None, None]
-        depth, conf, _, K = self.session.run(None, {"pixel_values": np.ascontiguousarray(x)})
+        outputs = cast("list[np.ndarray]", self.session.run(None, {"pixel_values": np.ascontiguousarray(x)}))
+        depth, conf, _, K = outputs
         return depth[0, 0], conf[0, 0], K[0, 0]
 
 

@@ -153,8 +153,12 @@ def trajectory_type(x: np.ndarray, y: np.ndarray) -> int:
     fwd, back = np.flatnonzero(x > 0.015), np.flatnonzero(x < -0.015)
     if len(fwd) and y[fwd[0]] < 0.30 and (not len(back) or fwd[0] < back[0]):
         return 3
-    i_back = int(np.argmin(x))
-    return 1 if np.max(x[i_back:]) > 0.0 else 2
+    # The first-pull sweep toward the lifter happens low down; the catch is further back still,
+    # so the most rearward point must be looked for in the lower half of the pull only.
+    top = int(np.argmax(y))
+    low = np.flatnonzero(y[: top + 1] <= 0.5 * y[top])
+    i_back = int(np.argmin(x[: int(low[-1]) + 1])) if len(low) else 0
+    return 1 if np.max(x[i_back: top + 1]) > 0.0 else 2
 
 
 def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack | None, lift: str):
@@ -206,8 +210,9 @@ def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack |
     v = m["net_horizontal_m"]
     if v > 0.02:
         f.append(Finding("caught_forward", "fault",
-                         f"You received the bar {v * 100:.0f} cm in front of where it started. Missed snatches in elite "
-                         "competition are typically lost forward like this.",
+                         f"You received the bar {v * 100:.0f} cm in front of where it started."
+                         + (" Missed snatches in elite competition are typically lost forward like this."
+                            if is_snatch else ""),
                          v, "m", "elite catch 0.10-0.12 m behind the start", NAGAO))
     elif m["loop_to_catch_m"] < 0.05 and v > -0.03:
         f.append(Finding("small_loop", "warn",

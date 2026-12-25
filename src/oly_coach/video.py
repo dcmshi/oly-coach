@@ -72,9 +72,11 @@ class Writer:
         )
 
     def write(self, frame: np.ndarray) -> None:
+        assert self._proc.stdin is not None  # always a pipe: Popen(stdin=PIPE)
         self._proc.stdin.write(np.ascontiguousarray(frame).tobytes())
 
     def close(self) -> None:
+        assert self._proc.stdin is not None
         self._proc.stdin.close()
         if self._proc.wait() != 0:
             raise RuntimeError(f"ffmpeg failed writing {self.path}")
