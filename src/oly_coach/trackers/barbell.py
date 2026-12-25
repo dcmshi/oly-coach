@@ -387,6 +387,17 @@ def _grip(pose: PoseTrack) -> np.ndarray:
         return np.nanmean(wrists, axis=0)
 
 
+def _median_filter(x: np.ndarray, half: int) -> np.ndarray:
+    """Running median over 2*half+1 samples, per column, ignoring NaNs. NaN where the window is empty."""
+    out = np.full_like(x, np.nan, dtype=float)
+    for t in range(len(x)):
+        w = x[max(0, t - half): t + half + 1]
+        ok = np.isfinite(w).all(axis=1)
+        if ok.any():
+            out[t] = np.median(w[ok], axis=0)
+    return out
+
+
 def _slow_offset(plate_xy: np.ndarray, grip: np.ndarray, half: int) -> np.ndarray:
     """Plate-minus-grip, median-filtered over about a second and interpolated through gaps.
 
@@ -426,15 +437,27 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
         aspects = [np.nanmedian(pl.aspect[pl.conf > 0.5]) for pl in plates if pl.aspect is not None and (pl.conf > 0.5).any()]
     plate_seen = np.isfinite(xy).all(axis=1)
     conf = np.where(plate_seen, np.nanmax([pl.conf for pl in plates], axis=0), 0.0)
-    fill = ~plate_seen & np.isfinite(grip).all(axis=1)
-    # Where no plate is seen the bar follows the wrists, shifted by whatever the plates said the
-    # wrists were off by on either side of the gap, so the path has no step where tracking
-    # drops out or resumes.
-    correction = xy - grip
-    correction[~plate_seen] = np.nan
-    correction = fill_gaps(correction, max_gap=int(1.5 * fps)) if plate_seen.any() else correction
+    # Short dropouts (a blurred frame or two) are bridged between the plate-based positions on
+    # either side. Wrist keypoints jump by several centimetres from frame to frame when the hands
+    # are half hidden, as in a front rack, so a single wrist-based sample dropped into an
+    # otherwise plate-based path shows up as the bar stalling.
+    bridged = fill_gaps(np.where(plate_seen[:, None], xy, np.nan), max_gap=max(1, int(0.3 * fps)))
+    lead = int(np.argmax(plate_seen)) if plate_seen.any() else len(xy)
+    trail = len(xy) - int(np.argmax(plate_seen[::-1])) if plate_seen.any() else 0
+    bridged[:lead], bridged[trail:] = np.nan, np.nan  # only between detections, never beyond them
+    short = ~plate_seen & np.isfinite(bridged).all(axis=1)
+    xy[short], conf[short] = bridged[short], carried_conf
+    # Longer gaps follow the wrists (median-filtered against that jitter), shifted by whatever
+    # the plates said the wrists were off by on either side of the gap, so the path has no step
+    # where tracking drops out or resumes.
+    steady = _median_filter(grip, half=2)
+    known = plate_seen | short
+    fill = ~known & np.isfinite(steady).all(axis=1)
+    correction = xy - steady
+    correction[~known] = np.nan
+    correction = fill_gaps(correction, max_gap=int(1.5 * fps)) if known.any() else correction
     correction = np.where(np.isfinite(correction), correction, 0.0)
-    xy[fill], conf[fill] = grip[fill] + correction[fill], carried_conf
+    xy[fill], conf[fill] = steady[fill] + correction[fill], carried_conf
     r = float(np.nanmean(radii)) if np.isfinite(radii).any() else np.nan
     aspect = float(np.nanmean(aspects)) if aspects else 1.0
     if len(plates) == 2 and np.isfinite(r):

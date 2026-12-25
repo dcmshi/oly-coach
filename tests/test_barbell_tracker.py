@@ -428,9 +428,9 @@ def test_fuse_falls_back_to_the_wrists_where_no_plate_is_seen(snatch_bar, snatch
     b.conf[120:150] = 0.0
     fused = fuse_with_hands([a, b], snatch_pose, fps=synth.FPS, carried_conf=0.35)
     assert np.allclose(fused.conf[60:90], 0.35)
-    assert np.allclose(fused.xy_px[60:90], snatch_bar.xy_px[60:90], atol=0.5)
+    assert np.allclose(fused.xy_px[60:90], snatch_bar.xy_px[60:90], atol=1.5)
     assert np.allclose(fused.conf[120:150], 0.9)
-    assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=0.5)
+    assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=1.5)
     assert np.isfinite(fused.radius_px).all()
 
 
@@ -454,7 +454,7 @@ def test_fuse_with_no_plate_at_all_is_the_wrists(snatch_bar, snatch_pose):
     n = len(snatch_bar)
     nothing = BarTrack(np.full((n, 2), np.nan), np.full(n, np.nan), np.zeros(n), np.full(n, np.nan))
     fused = fuse_with_hands([nothing], snatch_pose, fps=synth.FPS)
-    assert np.allclose(fused.xy_px, snatch_bar.xy_px)
+    assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=1.5)  # wrists, lightly median-filtered
     assert np.allclose(fused.conf, 0.35)
     assert np.isnan(fused.radius_px).all() and np.allclose(fused.aspect, 1.0)
 
@@ -543,7 +543,7 @@ def test_bar_tracker_with_pose_and_no_plate_follows_the_wrists(snatch_bar, snatc
     blank = np.zeros((1000, 800, 3), np.uint8)
     bar = track_bar((blank for _ in range(len(snatch_bar))), snatch_pose, fps=synth.FPS,
                     detector=lambda frame: np.empty((0, 5), np.float32))
-    assert np.allclose(bar.xy_px, snatch_bar.xy_px)
+    assert np.allclose(bar.xy_px, snatch_bar.xy_px, atol=1.5)
     assert np.allclose(bar.conf, 0.35) and np.isnan(bar.radius_px).all()
 
 
@@ -618,3 +618,34 @@ def test_background_model_needs_a_few_frames(tmp_path):
             w.write(np.zeros((48, 64, 3), np.uint8))
     assert B.background_model(path) is None
     assert B.background_model(tmp_path / "missing.mp4") is None
+
+
+def test_single_frame_dropout_is_bridged_from_the_plate_not_the_wrists():
+    """Regression: one missed detection in a front rack, where the wrist keypoints are noisy.
+
+    Filling that frame from the wrists put it several centimetres off the path, which the
+    velocity then read as the bar stalling mid-rep.
+    """
+    from oly_coach.trackers.barbell import fuse_with_hands
+    from oly_coach.types import KEYPOINTS, KP, BarTrack, PoseTrack
+
+    n, fps = 60, 30.0
+    rng = np.random.default_rng(0)
+    bar_y = 900.0 - 8.0 * np.arange(n)  # steady ascent, 8 px a frame
+    plate = np.stack([np.full(n, 500.0), bar_y], axis=1)
+    xy = np.full((n, len(KEYPOINTS), 2), np.nan)
+    conf = np.zeros((n, len(KEYPOINTS)))
+    for name, dx in (("l_wrist", -20.0), ("r_wrist", 20.0)):
+        xy[:, KP[name]] = np.stack([np.full(n, 420.0 + dx), bar_y + rng.normal(0, 25.0, n)], axis=1)
+        conf[:, KP[name]] = 0.9
+    pose = PoseTrack(xy_px=xy, conf=conf)
+    seen = np.ones(n, dtype=bool)
+    seen[[20, 41]] = False
+    track = BarTrack(np.where(seen[:, None], plate, np.nan), np.where(seen, 50.0, np.nan), np.where(seen, 0.9, 0.0),
+                     np.where(seen, 1.0, np.nan))
+
+    fused = fuse_with_hands([track], pose, fps)
+
+    steps = np.diff(fused.xy_px[:, 1])
+    assert np.all(np.abs(steps[5:-5] + 8.0) < 5.0), "the path must keep rising steadily through the dropouts"
+    assert fused.conf[20] < 0.5 and fused.conf[41] < 0.5, "bridged frames are still not 'plate seen'"
