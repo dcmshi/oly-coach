@@ -2,6 +2,7 @@
 
 | page | what it covers |
 |---|---|
+| [Getting started](getting-started.md) | From a fresh clone to a checked session, in order: install, film, analyse one clip, check the result, analyse a session, optional passes |
 | [Usage](usage.md) | Installing, the `analyze` and `batch` commands with every flag, how the lift type is chosen, the output files, file-name metadata, opening the 3D scene |
 | [Filming](filming.md) | How to film a lift so the analysis works, and what is lost at oblique camera angles |
 | [How it works](how-it-works.md) | The pipeline stage by stage, with the module that implements each stage |

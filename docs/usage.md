@@ -381,8 +381,9 @@ against answers you write down (see the top of that file).
 
 Between reps the path of the last finished rep stays on screen.
 
-When pose is available the circle is centred where the hands hold the bar, not on the plate itself: the
-tracker follows the plate's motion but anchors it at the grip. With `--no-pose` it sits on the plate.
+When pose is available the circle is at the middle of the bar, not on a plate. With two plates tracked
+it is placed between them; with one, the plate's motion is followed and anchored at the grip. With
+`--no-pose` it sits on the plate.
 
 The overlay is the quickest way to check whether to trust a report. If the circle and the path do not
 follow the bar, the numbers are wrong.

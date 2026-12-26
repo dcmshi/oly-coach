@@ -18,7 +18,8 @@ uv run oly-coach batch path/to/folder                     # every video under a 
 ```
 
 `batch` reads the lift type, set and load from file names such as `snatch set 3 @ 60kg.mp4` and writes
-`index.md` with one row per clip. See [docs/usage.md](docs/usage.md).
+`index.md` with one row per clip. [Getting started](docs/getting-started.md) walks through a first
+session; every flag is in [docs/usage.md](docs/usage.md).
 
 Outputs go to `runs/<video name>/`:
 
@@ -44,6 +45,7 @@ angles, are in [docs/filming.md](docs/filming.md).
 
 | page | what it covers |
 |---|---|
+| [Getting started](docs/getting-started.md) | From a fresh clone to a checked session, in order: install, film, analyse, check the result, batch, optional passes |
 | [Usage](docs/usage.md) | Install, `analyze` and `batch` with every flag, outputs, file-name metadata, opening the 3D scene |
 | [Filming](docs/filming.md) | How to film a lift, and what degrades at oblique angles |
 | [How it works](docs/how-it-works.md) | The pipeline stage by stage |
