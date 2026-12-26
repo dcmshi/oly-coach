@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .signal import angle_deg, despike, fill_gaps, from_vertical_deg, smooth
+from .signal import CUTOFF_HZ, angle_deg, despike, fill_gaps, from_vertical_deg, residual_cutoff, smooth
 from .types import BarTrack, PoseTrack
 
 PLATE_DIAMETER_M = 0.450  # IWF bumper plate
@@ -30,6 +30,8 @@ class BarKinematics:
     m_per_px: float
     facing: int
     view_aspect: float = 1.0
+    cutoff_hz: float = CUTOFF_HZ  # low-pass applied to the bar path
+    residual_cutoff_hz: float | None = None  # what residual analysis of the vertical path would choose
 
     @property
     def speed(self) -> np.ndarray:
@@ -94,7 +96,9 @@ def bar_kinematics(
         y=smooth(y, fps),
         vx=smooth(x, fps, deriv=1),
         vy=smooth(y, fps, deriv=1),
-        ay=smooth(y, fps, seconds=0.2, deriv=2),
+        ay=smooth(y, fps, deriv=2),
+        cutoff_hz=CUTOFF_HZ,
+        residual_cutoff_hz=residual_cutoff(y, fps),
         valid=valid,
         m_per_px=scale,
         facing=facing,

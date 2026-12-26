@@ -12,6 +12,7 @@ from .signal import fill_gaps
 from .types import PoseTrack
 
 STILL = 0.08  # m/s; below this the bar is treated as stationary
+MAX_PULL_SPEED = 4.0  # m/s; a pull from the floor faster than this is a tracking jump
 
 
 @dataclass
@@ -31,23 +32,41 @@ def _first_after(mask: np.ndarray, i: int, default: int) -> int:
     return int(idx[0]) + i if len(idx) else default
 
 
-def _descent_start(vy: np.ndarray, bottom: int, lo: int = 0) -> int:
-    """Walk back from a bottom, past the slow frames beside it and the descent, to where the descent began."""
+def _descent_start(vy: np.ndarray, bottom: int, lo: int = 0, hold: int = 1) -> int:
+    """Walk back from a bottom, past the slow frames beside it and the descent, to where the descent began.
+
+    The descent began where the bar was last not moving down for `hold` frames in a row. One frame
+    is the plain reading; more lets the walk pass a frame or two of tracker flicker part-way down.
+    """
     i = bottom
     while i > lo and vy[i] > -STILL:
         i -= 1
-    while i > lo and vy[i] <= -STILL:
-        i -= 1
+    while i > lo:
+        while i > lo and vy[i] <= -STILL:
+            i -= 1
+        j = i
+        while j > lo and i - j < hold and vy[j] > -STILL:
+            j -= 1
+        if i - j >= hold or j <= lo:
+            return i
+        i = j
     return i
 
 
-def _ascent_end(vy: np.ndarray, bottom: int, hi: int) -> int:
-    """Walk forward from a bottom, through the ascent, to where the bar comes to rest."""
+def _ascent_end(vy: np.ndarray, bottom: int, hi: int, hold: int = 1) -> int:
+    """Walk forward from a bottom, through the ascent, to where the bar comes to rest (for `hold` frames)."""
     i = bottom
     while i < hi and vy[i] < STILL:
         i += 1
-    while i < hi and vy[i] >= STILL:
-        i += 1
+    while i < hi:
+        while i < hi and vy[i] >= STILL:
+            i += 1
+        j = i
+        while j < hi and j - i < hold and vy[j] < STILL:
+            j += 1
+        if j - i >= hold or j >= hi:
+            return i
+        i = j
     return i
 
 
@@ -109,12 +128,24 @@ def _squat_reps(k: BarKinematics, min_depth_m: float) -> list[Rep]:
     fps = 1.0 / (k.t[1] - k.t[0])
     bottoms, _ = find_peaks(-k.y, prominence=min_depth_m, distance=max(1, int(0.6 * fps)))
     reps = []
-    for b in bottoms:
-        start = _descent_start(k.vy, int(b))
-        end = _ascent_end(k.vy, int(b), len(k.y) - 1)
+    for n, b in enumerate(bottoms):
+        # Walk out of the hole first. The bar often bounces a centimetre at the bottom, and taking
+        # that for the start of the descent throws the whole rep away as too shallow.
+        hole = k.y < k.y[b] + 0.05
+        down, up = int(b), int(b)
+        while down > 0 and hole[down]:
+            down -= 1
+        while up < len(k.y) - 1 and hole[up]:
+            up += 1
+        hold = max(1, round(0.15 * fps))  # a frame or two of flicker on the way down or up is not the end of it
+        start = _descent_start(k.vy, down, hold=hold)
+        end = _ascent_end(k.vy, up, len(k.y) - 1, hold=hold)
         # A heavy rep can slow almost to a stop at the sticking point. If the bar gets back to
         # where it started, the ascent ends there, not at the first slow frame on the way up.
-        top = np.flatnonzero(k.y[int(b):] >= k.y[start] - 0.05)
+        # Only as far as the next squat, though: a rep that comes up short of where it began must not
+        # run on through the one after it.
+        until = int(bottoms[n + 1]) if n + 1 < len(bottoms) else len(k.y)
+        top = np.flatnonzero(k.y[int(b): until] >= k.y[start] - 0.05)
         if len(top) and int(b) + int(top[0]) > end:
             end = int(b) + int(top[0])
             while end < len(k.y) - 1 and k.vy[end] >= STILL:
@@ -187,9 +218,37 @@ def pull_reps(
     if pose is not None:  # the bar only counts as at the floor while the lifter's hands are down there too
         h = hands_height_rel(pose)
         on_floor &= np.isfinite(h) & (h < 0.3)
+    # Nothing is pulled from the floor at 4 m/s (the fastest snatches peak a little over 2): that is the
+    # track jumping from the plates on the floor to the hands of a lifter who has let go and stood up.
     return [r for r in _pull_reps(k, floor, on_floor, min_rise_m, fps, with_jerk)
             if k.t[r.events["peak_velocity"]] - k.t[r.events["liftoff"]] >= 0.25
+            and k.vy[r.events["peak_velocity"]] <= MAX_PULL_SPEED
             and k.y[r.events["peak_height"]] - k.y[r.events["liftoff"]] >= min_rise_m]
+
+
+def _recovery_end(k: BarKinematics, catch: int, seg_end: int, fps: float) -> int:
+    """Where the lifter has stood up from the catch: the bar at rest, and not about to go on rising.
+
+    The bar also stops for a moment in the bottom of the squat, or on the way up out of it. Such
+    a stop is passed over when the bar climbs further within the next second without dipping
+    first; a dip first is the start of a jerk, which belongs to what comes after the recovery.
+    """
+    rising = _first_after(k.vy > STILL, catch, seg_end)
+    if rising >= seg_end:
+        return catch
+    still = np.abs(k.vy) < STILL
+    first = _first_after(still, rising + 1, seg_end)
+    rec = first
+    while rec < seg_end:
+        ahead = k.y[rec: min(seg_end, rec + int(fps)) + 1]
+        dips = np.flatnonzero(ahead < k.y[rec] - 0.03)
+        if len(dips):
+            ahead = ahead[: dips[0]]
+        if ahead.max() - k.y[rec] < 0.08:
+            return rec
+        moving = _first_after(~still, rec, seg_end)  # past this stop, to the next one
+        rec = _first_after(still, moving, seg_end)
+    return first
 
 
 def _pull_reps(
@@ -222,10 +281,7 @@ def _pull_reps(
         if k.y[ph] - k.y[catch] < 0.01:  # caught high with no measurable drop (power/muscle variant)
             catch = ph
         ev["catch"] = catch
-        # recovery: bar comes to rest above the catch
-        rising = _first_after(k.vy > STILL, catch, seg_end)
-        rec = _first_after(np.abs(k.vy) < STILL, rising + 1, seg_end) if rising < seg_end else catch
-        ev["recovery_end"] = rec
+        ev["recovery_end"] = rec = _recovery_end(k, catch, seg_end, fps)
 
         end = rec
         jerk = _find_jerk(k, rec, seg_end, fps) if with_jerk else None
@@ -247,18 +303,29 @@ def _find_jerk(k: BarKinematics, rack: int, seg_end: int, fps: float) -> dict[st
     if not len(above):
         return None
     drive_pass = rack + int(above[0])
-    dip_bottom = rack + int(np.argmin(k.y[rack:drive_pass + 1]))
-    dip_depth = y0 - k.y[dip_bottom]
+    # The dip is the one the drive comes out of: where the bar last stopped falling before it passed
+    # the rack height. Lifters often rehearse a dip or two first, and those can be deeper.
+    dip_bottom = _last_before(k.vy <= 0, drive_pass, rack)
+    dip_start = _descent_start(k.vy, dip_bottom, rack)
+    dip_depth = max(y0, float(k.y[dip_start])) - k.y[dip_bottom]
     if not 0.04 <= dip_depth <= 0.40:
         return None
-    dip_start = _descent_start(k.vy, dip_bottom, rack)
     pv = dip_bottom + int(np.argmax(k.vy[dip_bottom:drive_pass + int(0.3 * fps) + 1]))
     ph = _first_after(k.vy <= 0, pv, seg_end)
-    catch = _trough(k.y, ph, seg_end, rebound=0.05)
-    if k.y[ph] - k.y[catch] < 0.01:
+    # The catch and recovery follow the drive at once. Looking further finds the bar being lowered
+    # back to the shoulders, which is the end of the set, not of the jerk.
+    look = min(seg_end, ph + int(0.6 * fps))
+    catch = _trough(k.y, ph, look, rebound=0.05)
+    # In a set of presses the bar is brought straight back to the shoulders: it is still on its way
+    # down when the look-ahead runs out, with nothing caught and nothing to stand up from.
+    lowered = catch == look and k.vy[look] < -2 * STILL
+    if k.y[ph] - k.y[catch] < 0.01 or k.y[catch] < (k.y[dip_start] + k.y[ph]) / 2 or lowered:
         catch = ph
-    rising = _first_after(k.vy > STILL, catch, seg_end)
-    end = _first_after(np.abs(k.vy) < STILL, rising + 1, seg_end) if rising < seg_end else catch
+    last = min(seg_end, catch + int(1.5 * fps))
+    rising = _first_after(k.vy > STILL, catch, last)
+    end = _first_after(np.abs(k.vy) < STILL, rising + 1, last) if rising < last else catch
+    if lowered or k.y[end] < k.y[ph] - 0.15:
+        end = ph  # that "recovery" was the bar coming down and the next rep going up
     return {
         "jerk_dip_start": dip_start,
         "jerk_dip_bottom": dip_bottom,
@@ -269,15 +336,15 @@ def _find_jerk(k: BarKinematics, rack: int, seg_end: int, fps: float) -> dict[st
     }
 
 
-def jerk_reps(k: BarKinematics, pose: PoseTrack | None = None) -> list[Rep]:
+def jerk_reps(k: BarKinematics, pose: PoseTrack | None = None, lo: int = 0, hi: int | None = None) -> list[Rep]:
     """Jerks taken from the rack or blocks: the bar starts at shoulder height.
 
-    The clip is scanned from start to end. With pose, each candidate must start with the
-    hands at the shoulders and finish with them above the head, which discards the bar
-    track's wanderings while the lifter walks about or unracks.
+    The clip is scanned from start to end (or from frame `lo` to `hi`). With pose, each candidate
+    must start with the hands at the shoulders and finish with them above the head, which discards
+    the bar track's wanderings while the lifter walks about or unracks.
     """
     fps = 1.0 / (k.t[1] - k.t[0])
-    reps, i, n = [], 0, len(k.y)
+    reps, i, n = [], lo, len(k.y) if hi is None else hi + 1
     step = max(1, int(0.5 * fps))
     while i < n - int(0.4 * fps):
         j = _find_jerk(k, i, n - 1, fps)
@@ -295,6 +362,24 @@ def jerk_reps(k: BarKinematics, pose: PoseTrack | None = None) -> list[Rep]:
             break
         i = j["jerk_end"] + int(back[0])
     return reps
+
+
+def further_jerks(k: BarKinematics, pose: PoseTrack | None, reps: list[Rep]) -> list[Rep]:
+    """Jerks done after a clean and jerk without putting the bar down: lowered to the shoulders and driven up again.
+
+    Looked for between the end of each clean and jerk and the next lift from the floor. Each is a
+    rep of its own, with the events of a jerk only.
+    """
+    found = []
+    for n, r in enumerate(reps):
+        if "jerk_end" not in r.events:
+            continue
+        until = reps[n + 1].start - 1 if n + 1 < len(reps) else len(k.y) - 1
+        rack = k.y[r.events["jerk_dip_start"]]
+        back = np.flatnonzero(k.y[r.events["jerk_end"]: until + 1] < rack + 0.08)
+        if len(back):
+            found += jerk_reps(k, pose, lo=r.events["jerk_end"] + int(back[0]), hi=until)
+    return found
 
 
 def _looks_like_jerk(k: BarKinematics, pose: PoseTrack | None, j: dict[str, int], since: int = 0) -> bool:
@@ -320,6 +405,26 @@ def _looks_like_jerk(k: BarKinematics, pose: PoseTrack | None, j: dict[str, int]
     return bool(racked and wrist[z, 1] < nose[z, 1])  # image y grows downward
 
 
+def feet_travel(pose: PoseTrack) -> np.ndarray:
+    """How far the feet are from where they stand for most of the clip, in body heights, per frame."""
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ankle = np.nanmean([pose.point("l_ankle"), pose.point("r_ankle")], axis=0)
+        height = np.nanmedian(np.linalg.norm(ankle - pose.point("head"), axis=1))
+        return np.linalg.norm(ankle - np.nanmedian(ankle, axis=0), axis=1) / height
+
+
+def on_the_platform(reps: list[Rep], pose: PoseTrack, limit: float = 0.35) -> list[Rep]:
+    """Reps during which the lifter stays put. Walking up to the camera or past it moves the hands
+    like a lift does, but moves the feet too; a split jerk shifts their midpoint about 0.15 body heights."""
+    travel = feet_travel(pose)
+    travel = np.where(np.isfinite(travel), travel, 0.0)
+    # a tenth of the rep, not its worst frame: an ankle misplaced for a few frames is not a walk
+    return [r for r in reps if r.end < r.start or np.percentile(travel[r.start: r.end + 1], 90) <= limit]
+
+
 # ------------------------------------------------------------------- classification
 
 
@@ -333,6 +438,8 @@ def classify_lift(k: BarKinematics, pose: PoseTrack | None = None) -> tuple[str,
     floor = floor_level(k, pose)
     travel = float(np.ptp(k.y))
     pulls = [r for r in pull_reps(k, pose=pose) if _starts_on_floor(k, pose, r.events["liftoff"], floor, travel)]
+    if pose is not None:
+        pulls = on_the_platform(pulls, pose)
     if pulls and travel > 0.6:
         r = pulls[0]
         if "jerk_end" in r.events:

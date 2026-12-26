@@ -15,6 +15,9 @@ ORDER = {"fault": 0, "warn": 1, "info": 2, "good": 3}
 def to_dict(res: Result) -> dict:
     d = asdict(res.analysis)
     d["stature_m"] = res.stature_m
+    d["stature_source"] = ("given" if res.stature_given else "plate") if res.stature_m else None
+    d["filter"] = {"type": "butterworth", "order": 4, "zero_lag": True, "cutoff_hz": res.bar.cutoff_hz,
+                   "residual_analysis_cutoff_hz": res.bar.residual_cutoff_hz}
     return d
 
 
@@ -22,8 +25,13 @@ def to_markdown(res: Result, title: str = "") -> str:
     an = res.analysis
     lines = [f"# {title or 'Lift analysis'}", "", f"**Lift:** {an.lift.replace('_', ' ')}  ",
              f"**Reps found:** {len(an.reps)}  ", f"**Scale:** {an.m_per_px * 1000:.2f} mm per pixel (from the 450 mm plate)"]
-    if res.stature_m:
+    if res.stature_m and res.stature_given:
+        lines.append(f"  \n**Lifter height as given:** {res.stature_m:.2f} m (body measurements are scaled to it, "
+                     "not to the plate)")
+    elif res.stature_m:
         lines.append(f"  \n**Lifter height implied by that scale:** {res.stature_m:.2f} m")
+    lines.append(f"  \n**Filter:** 4th-order zero-lag Butterworth low-pass at {res.bar.cutoff_hz:g} Hz on the bar path "
+                 f"({an.fps:g} fps video)")
     lines.append("")
     lines.extend(f"> {note}" for note in an.notes)
     for r in an.reps:

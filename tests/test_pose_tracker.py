@@ -138,3 +138,22 @@ def test_pick_device_passes_explicit_choices_through():
     pytest.importorskip("rtmlib")
     assert pose_module.pick_device("cpu") == "cpu"
     assert pose_module.pick_device("auto") in ("cuda", "directml", "mps", "cpu")
+
+
+def test_lifter_hidden_by_a_passer_by_is_picked_up_again():
+    """The lifter's first track follows the passer-by for a few frames while the lifter, back in
+    view, has already started a second one. Those few shared frames must not cost the rest."""
+    script = []
+    for i in range(140):
+        if i < 60:
+            script.append([person(300)])
+        elif i < 66:  # hidden: only the passer-by, close to where the lifter stood
+            script.append([person(330, height=340)])
+        elif i < 72:  # both: the old track is still on the passer-by, who is walking off
+            script.append([person(330 + 40 * (i - 65), height=340), person(300)])
+        else:
+            script.append([person(300)])
+    track = run(script)
+    assert np.isfinite(track.xy_px[:60]).all()
+    assert np.isfinite(track.xy_px[72:]).all()
+    assert np.array_equal(track.xy_px[100], script[100][0][0])

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from scipy.signal import savgol_filter
+from scipy.signal import butter, filtfilt
 
 
 def fill_gaps(x: np.ndarray, max_gap: int | None = None) -> np.ndarray:
@@ -53,34 +53,70 @@ def despike(x: np.ndarray, half: int = 3, k: float = 3.0) -> np.ndarray:
     return out
 
 
-def _window(fps: float, seconds: float, n: int, order: int) -> int:
-    w = round(fps * seconds) | 1  # force odd
-    w = max(w, 5, order + 2 | 1)  # never fewer than 5 samples, whatever the frame rate
-    if w > n:
-        w = n if n % 2 else n - 1
-    return w
+CUTOFF_HZ = 6.0  # the usual low-pass for bar kinematics from video (4-6 Hz in the weightlifting literature)
 
 
-def smooth(x: np.ndarray, fps: float, seconds: float = 0.17, order: int = 2, deriv: int = 0) -> np.ndarray:
-    """Savitzky-Golay smoothing (or smoothed derivative, per second^deriv).
+def _butter(x: np.ndarray, fps: float, cutoff_hz: float) -> np.ndarray:
+    """Zero-lag 4th-order Butterworth low-pass: a 2nd-order filter run forwards and backwards.
 
-    A ~0.17 s quadratic window keeps the sharp reversal at the bottom of a
-    catch while removing per-frame detector jitter.
+    The cut-off of each pass is raised so the pair together is -3 dB at `cutoff_hz` (Winter's
+    correction for two passes, applied to the pre-warped frequency so it also holds at low
+    frame rates). Signals too short to filter are returned as they are.
+    """
+    if cutoff_hz >= 0.45 * fps:  # nothing left between the cut-off and the Nyquist frequency to remove
+        return x.copy()
+    wn = 2 / np.pi * np.arctan(np.tan(np.pi * cutoff_hz / fps) / 0.802)
+    if len(x) < 10 or wn <= 0:
+        return x.copy()
+    coeffs = butter(2, wn)
+    # pad by a few periods of the cut-off so the start-up transient has died away before the data begins
+    pad = min(len(x) - 1, max(9, int(3 * fps / cutoff_hz)))
+    return filtfilt(coeffs[0], coeffs[1], x, padlen=pad, axis=0)
+
+
+def smooth(x: np.ndarray, fps: float, cutoff_hz: float = CUTOFF_HZ, deriv: int = 0) -> np.ndarray:
+    """Low-pass filtered signal, or its derivative per second^deriv by central differences.
+
+    A zero-lag Butterworth is what bar-kinematics papers filter with, so speeds computed here
+    can be set beside published ones. NaN gaps are filled for the filter and put back after.
     """
     x = np.asarray(x, dtype=float)
-    if len(x) < order + 2:
-        return x.copy() if deriv == 0 else np.zeros_like(x)
     missing = ~np.isfinite(x)
     if missing.any():  # filter a gap-filled copy, then put the gaps back
         if missing.all():
             return x.copy()
-        out = smooth(fill_gaps(x), fps, seconds, order, deriv)
+        out = smooth(fill_gaps(x), fps, cutoff_hz, deriv)
         out[missing] = np.nan
         return out
-    w = _window(fps, seconds, len(x), order)
-    if w <= order:
-        return x.copy() if deriv == 0 else np.gradient(x) * fps
-    return savgol_filter(x, w, order, deriv=deriv, delta=1.0 / fps, axis=0, mode="interp")
+    if len(x) < 4:
+        return x.copy() if deriv == 0 else np.zeros_like(x)
+    out = _butter(x, fps, cutoff_hz)
+    for _ in range(deriv):
+        out = np.gradient(out, axis=0) * fps
+    return out
+
+
+def residual_cutoff(x: np.ndarray, fps: float) -> float | None:
+    """Cut-off frequency the signal itself asks for, by Winter's residual analysis.
+
+    The RMS difference between the signal and its filtered self is found for a range of
+    cut-offs. At high cut-offs only noise is being removed and the residual falls on a
+    straight line; where that line meets zero frequency is the noise level, and the chosen
+    cut-off is the lowest one whose residual has come down to it. None if there is too
+    little signal to say.
+    """
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    if len(x) < 30 or np.ptp(x) == 0:
+        return None
+    freqs = np.arange(1.0, 0.4 * fps + 1e-9, 0.5)
+    if len(freqs) < 6:
+        return None
+    resid = np.array([np.sqrt(np.mean((x - _butter(x, fps, f)) ** 2)) for f in freqs])
+    tail = slice(len(freqs) * 3 // 5, None)
+    slope, noise = np.polyfit(freqs[tail], resid[tail], 1)
+    below = np.flatnonzero(resid <= max(noise, 0.0))
+    return float(freqs[below[0]]) if len(below) and slope <= 0 else None
 
 
 def angle_deg(a: np.ndarray, b: np.ndarray, c: np.ndarray) -> np.ndarray:

@@ -16,6 +16,8 @@ Thresholds are quoted from the code. They have not been validated against coach 
   positive forward.
 - Body measurements in metres use the body scale: the plate scale, or the lifter's height divided by
   their standing height in pixels when `--height-cm` is given.
+- Severities in the tables are for the snatch unless a row says otherwise. See [Sources](#sources) for
+  how a clean is treated.
 
 ## Severities
 
@@ -38,24 +40,44 @@ Each finding carries one of these source strings.
 | `TILLAAR` | van den Tillaar et al. 2024 (1RM squat sticking region) |
 | `CONVENTION` | coaching convention, not a published threshold |
 | `IPF` | IPF depth rule |
+| `NO_CLEAN_NORM` | no verified clean-specific norm; snatch values are not applied |
 
-Two findings use a literal string instead of a constant: `press_out` ("IWF rule") and the clean's
-`pull_speed` ("recalled from Garhammer, unverified").
+`press_out` uses the literal string "IWF rule". For a clean, `trajectory_type` uses "classification
+from Cunanan et al. 2020 (elite snatch bar paths); no clean norm".
+
+The published bar values are snatch values. A clean (on its own or in a clean & jerk) gets the same
+measurements, but as `info` findings with the threshold text `not judged for the clean` (`UNJUDGED`)
+and the source `NO_CLEAN_NORM`. See the table below.
 
 ## When findings are removed
 
 | condition | effect |
 |---|---|
 | Plate detected in fewer than 30% of the frames inside reps | Run marked `UNRELIABLE`. Only `info` findings are kept |
-| Camera more than about 32° off side-on (plate short/long axis ratio below 0.85) | Findings marked "H" in the tables below are removed, whatever their severity |
+| Camera more than about 32° off side-on (view aspect below 0.85) | Findings marked "H" in the tables below are removed, whatever their severity |
 | No pose (`--no-pose`) | Findings marked "pose" are not produced |
 
+The view aspect is the cosine of the angle off side-on. It comes from the plate's short/long axis ratio
+and, when both plates are tracked, from their apparent separation, whichever is smaller. See
+[How it works](how-it-works.md#3-metric-scale-and-view-angle).
+
 Metrics are never removed. At an oblique angle the horizontal ones are still listed but are approximate.
+
+Two further conditions add a note to the report and remove nothing:
+
+| condition | note |
+|---|---|
+| Plate detected in 30% or more, but fewer than 70%, of the frames inside reps | `A plate was visible in N% of the frames inside lifts ...` The rest of the path follows the hands, good to a few centimetres |
+| Inside a rep, the bar comes within 0.75 plate radii of the top edge of the frame | `The bar reached the top edge of the frame during a lift ...` Peak height, catch height and the metrics built on them are not reliable |
+
+"Plate detected" means a frame whose bar confidence is above 0.5. Frames bridged between detections or
+following the wrists have confidence 0.35 and do not count.
 
 ## Snatch, clean, and the pull of a clean & jerk
 
 Produced by `_pull` and `_pull_body`. Events used: `liftoff`, `peak_velocity`, `peak_height`, `catch`,
-`recovery_end`.
+`recovery_end`. The catch is the bar's lowest point after the peak, before it rebounds by 8 cm; see
+[How it works](how-it-works.md#lifts-from-the-floor-pull_reps).
 
 ### Metrics
 
@@ -92,16 +114,19 @@ metres, with knee height taken from the ankle and knee keypoints at lift-off.
 
 | code | severity | condition | threshold text | source | notes |
 |---|---|---|---|---|---|
-| `trajectory_type` | info | always | types 1-3 | CUNANAN | H. Never a fault |
-| `bar_away_off_floor` | fault | `rearward_sweep_m` < 0.02 | elite 0.06 ± 0.03 m toward the lifter | CUNANAN | H |
-| `bar_sweep` | good | `rearward_sweep_m` ≥ 0.02 | elite 0.06 ± 0.03 m | CUNANAN | H |
-| `bar_loop_forward` | warn | 0.09 < `forward_excursion_m` ≤ 0.12 | elite 0.06 ± 0.03 m; flagged above 0.09 m | CUNANAN | H |
-| `bar_loop_forward` | fault | `forward_excursion_m` > 0.12 | same | CUNANAN | H |
-| `caught_forward` | fault | `net_horizontal_m` > 0.02 | elite catch 0.10-0.12 m behind the start | NAGAO | H |
-| `small_loop` | warn | not caught forward, `loop_to_catch_m` < 0.05 and `net_horizontal_m` > −0.03 | elite 0.11 ± 0.05 m | NAGAO | H |
+| `trajectory_type` | info | always | types 1-3 | CUNANAN (snatch); see Sources (clean) | H. Never a fault |
+| `bar_away_off_floor` | fault | snatch, `rearward_sweep_m` < 0.02 | elite 0.06 ± 0.03 m toward the lifter | CUNANAN | H |
+| `bar_away_off_floor` | info | clean, `rearward_sweep_m` < 0.02 | not judged for the clean | NO_CLEAN_NORM | H |
+| `bar_sweep` | good | snatch, `rearward_sweep_m` ≥ 0.02 | elite 0.06 ± 0.03 m | CUNANAN | H |
+| `bar_sweep` | info | clean, `rearward_sweep_m` ≥ 0.02 | not judged for the clean | NO_CLEAN_NORM | H |
+| `bar_loop_forward` | warn | snatch, 0.09 < `forward_excursion_m` ≤ 0.12 | elite 0.06 ± 0.03 m; flagged above 0.09 m | CUNANAN | H |
+| `bar_loop_forward` | fault | snatch, `forward_excursion_m` > 0.12 | same | CUNANAN | H |
+| `caught_forward` | fault | snatch, `net_horizontal_m` > 0.02 | elite catch 0.10-0.12 m behind the start | NAGAO | H |
+| `caught_forward` | info | clean, `net_horizontal_m` > 0.02 | not judged for the clean | NO_CLEAN_NORM | H |
+| `small_loop` | warn | snatch, not caught forward, `loop_to_catch_m` < 0.05 and `net_horizontal_m` > −0.03 | elite 0.11 ± 0.05 m | NAGAO | H |
 | `slow_pull` | warn | snatch, `peak_velocity_mps` < 1.6 | elite 1.8-1.9 ± 0.13 m/s; flagged below 1.6 | CUNANAN | |
 | `pull_speed` | good | snatch, `peak_velocity_mps` ≥ 1.6 | elite 1.8-1.9 ± 0.13 m/s | CUNANAN | |
-| `pull_speed` | info | clean | no verified clean norm; roughly 1.2-1.6 m/s is typical | "recalled from Garhammer, unverified" | Reported, not judged |
+| `pull_speed` | info | clean | not judged for the clean | NO_CLEAN_NORM | Reported, not judged |
 | `large_drop` | warn | snatch, `drop_to_catch_m` > 0.22 | elite 0.15-0.17 ± 0.04 m; flagged above 0.22 | NAGAO | |
 | `drop` | good | snatch, `drop_to_catch_m` ≤ 0.22 | elite 0.15-0.17 ± 0.04 m | NAGAO | |
 | `early_arm_bend` | warn | `arm_bend_before_peak_deg` > 30 | flagged above 30° | CONVENTION | pose |
@@ -112,15 +137,21 @@ metres, with knee height taken from the ankle and knee keypoints at lift-off.
 
 Notes on the clean:
 
-- The bar-path findings (`bar_away_off_floor`, `bar_sweep`, `bar_loop_forward`, `caught_forward`,
-  `small_loop`) are produced for cleans with the same thresholds and the same snatch sources. No
-  clean-specific norms are in the code.
-- `slow_pull`, `large_drop`, `drop` and `press_out` are snatch only.
+- No clean-specific norms are in the code, so nothing about a clean's bar path or speed is judged.
+  `bar_away_off_floor`, `bar_sweep`, `caught_forward` and `pull_speed` are reported as `info`.
+- `bar_loop_forward`, `small_loop`, `slow_pull`, `large_drop`, `drop` and `press_out` are snatch only.
+- The pose-based checks (`early_arm_bend`, `hips_rise_early`, `jump_forward`, `jump_back`) apply to
+  both.
+
+A pose metric is left out of the table for a rep when the keypoints it needs were not seen: the elbow
+early in the pull for `arm_bend_before_peak_deg`, the heel at lift-off and at the catch for
+`foot_displacement_m`, the elbow at the catch for `elbow_extension_after_catch_deg`.
 
 ## Jerk, and the jerk of a clean & jerk
 
 Produced by `_jerk`. Events used: `jerk_dip_start`, `jerk_dip_bottom`, `jerk_peak_velocity`,
-`jerk_peak_height`, `jerk_catch`. There are no pose-based jerk checks.
+`jerk_peak_height`, `jerk_catch`. There are no pose-based jerk findings; the pose is only used to decide
+whether a dip and drive is a jerk at all.
 
 ### Metrics
 
@@ -171,8 +202,9 @@ Produced by `_squat`. Events used: `descent_start`, `bottom`, `ascent_end`.
 | `torso_minus_shin_deg` | deg | Pose. Torso lean minus shin lean at the bottom |
 
 Sticking region: the ascent has a first speed peak out of the bottom, then a dip, then the main speed
-peak. A sticking region is recorded when the lowest speed between the two peaks is below 85% of the first
-peak. It is only looked for when the main peak is more than four frames after the bottom.
+peak. A sticking region is recorded when the lowest speed between the two peaks is above zero and below
+85% of the first peak. It is only looked for when the main peak is more than four frames after the
+bottom.
 
 ### Findings
 
@@ -190,6 +222,9 @@ peak. It is only looked for when the main peak is more than four frames after th
 
 Depth is judged from the hip and knee joint keypoints, not from the hip crease and the top of the knee
 that the IPF rule names. That is why a band around parallel is reported as "too close to call".
+
+A pose metric is left out for a rep when a joint it needs is hidden at the bottom (often the hip, behind
+the plates), and the findings built on it are not produced.
 
 ### Set-level note
 

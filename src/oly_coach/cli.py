@@ -3,16 +3,31 @@
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import numpy as np
 
-from . import report, video
+from . import liftclass, report, video
 from .analysis import analyse
 from .meta import parse_name
+from .trackers.barbell import fuse
 from .types import LIFTS, BarTrack, PoseTrack
+
+CLASSIFIER_MIN_PROB = 0.6  # below this the learned lift classifier is not trusted over the rule-based guess
+_CLASSIFIER_NOTE = "Lift type from the pose classifier: "
+
+
+class Unsupported(Exception):
+    """The classifier recognised an exercise there is no analysis for (raised only for `batch`)."""
+
+    def __init__(self, exercise: str, prob: float):
+        super().__init__(f"{exercise} ({prob:.2f})")
+        self.exercise, self.prob = exercise, prob
 
 
 def _progress(label: str, total: int):
@@ -29,6 +44,63 @@ def _progress(label: str, total: int):
     return tick
 
 
+def _track_settings(args: argparse.Namespace) -> tuple[dict[str, str], Path | None]:
+    """What decides the tracks, as stored next to them, and the plate model to use.
+
+    The device is left out: it changes how fast the models run, not which models.
+    """
+    from .trackers.plates import find_model
+
+    model = None if args.classical else find_model()
+    return {"pose": "none" if args.no_pose else args.pose_model,
+            "bar": f"plate detector {model.name}" if model else "classical"}, model
+
+
+def _cache_mismatch(z, want: dict[str, str]) -> str:
+    """Why cached tracks cannot stand in for a run with settings `want`; empty if they can."""
+    if "settings" in z:
+        have = json.loads(str(z["settings"]))
+    else:  # cached before settings were stored: all that can be told is whether pose was tracked
+        have = dict(want)
+        if ("pose_xy" in z) == (want["pose"] == "none"):
+            have["pose"] = "tracked" if "pose_xy" in z else "none"
+    return ", ".join(f"{k} was {have.get(k)}, now {v}" for k, v in want.items() if have.get(k) != v)
+
+
+def _cached_plates(z) -> list[BarTrack]:
+    """The plate tracks saved with a clip's tracks, in order; empty if it was cached before they were kept."""
+    plates = []
+    while f"plate{len(plates)}_xy" in z:
+        i = len(plates)
+        plates.append(BarTrack(z[f"plate{i}_xy"], z[f"plate{i}_r"], z[f"plate{i}_conf"], z.get(f"plate{i}_aspect", None)))
+    return plates
+
+
+def _cached_before_plates(cache: Path) -> bool:
+    """Whether a clip's tracks were cached by a version that did not keep the plate tracks apart."""
+    if not cache.exists():
+        return False
+    try:
+        with np.load(cache) as z:
+            return "plate0_xy" not in z
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return False
+
+
+def _classify(args: argparse.Namespace, pose: PoseTrack | None, fps: float) -> tuple[str, float] | None:
+    """The learned classifier's (class, probability), or None without a model, a usable pose, or permission."""
+    if pose is None or args.no_classifier:
+        return None
+    path = liftclass.find_model()
+    if path is None:
+        return None
+    try:
+        return liftclass.LiftClassifier(path).predict(pose, fps)
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+        print(f"lift classifier ignored ({path}): {e}")
+        return None
+
+
 def analyze(args: argparse.Namespace) -> int:
     src = Path(args.video)
     meta = video.probe(src)
@@ -38,38 +110,100 @@ def analyze(args: argparse.Namespace) -> int:
 
     cache = out / "tracks.npz"
     pose: PoseTrack | None = None
+    bar: BarTrack | None = None
+    settings, model = _track_settings(args)
+    plates: list[BarTrack] = []
     if cache.exists() and not args.retrack:
-        z = np.load(cache)
-        bar = BarTrack(z["bar_xy"], z["bar_r"], z["bar_conf"], z.get("bar_aspect", None))
-        if "pose_xy" in z:
-            pose = PoseTrack(z["pose_xy"], z["pose_conf"])
-        print(f"using cached tracks ({cache}); pass --retrack to recompute")
-    else:
-        if not args.no_pose:
+        with np.load(cache) as z:
+            changed = _cache_mismatch(z, settings)
+            if changed:
+                print(f"cached tracks do not match this run ({changed}); retracking")
+            else:
+                if "pose_xy" in z:
+                    pose = PoseTrack(z["pose_xy"], z["pose_conf"])
+                plates = _cached_plates(z)
+                if getattr(args, "retrack_bar", False):
+                    print(f"using the cached pose ({cache}); tracking the bar again")
+                elif plates:
+                    bar = fuse(plates, pose, meta.fps)
+                    print(f"using cached tracks ({cache}); pass --retrack to recompute")
+                else:  # cached before the plates were kept apart: the bar as it was fused then
+                    bar = BarTrack(z["bar_xy"], z["bar_r"], z["bar_conf"], z.get("bar_aspect", None))
+                    print(f"using cached tracks ({cache}) from an older version; pass --retrack-bar to bring the bar up to date")
+    if bar is None:
+        if not args.no_pose and pose is None:
             from .trackers.pose import PoseEstimator, track_lifter
 
             est = PoseEstimator(mode=args.pose_model, device=args.device)
             print(f"pose: RTMPose ({args.pose_model}) on {est.device}")
             pose = track_lifter(video.frames(src), est, _progress("pose", meta.n_frames))
-        from .trackers.barbell import background_model, track_bar
-        from .trackers.plates import PlateDetector, find_model
+        from .trackers.barbell import background_model, track_plates
+        from .trackers.plates import PlateDetector
 
-        model = None if args.classical else find_model()
         detector = PlateDetector(model, args.device) if model else None
         print(f"bar: {'learned plate detector (' + str(model) + ')' if model else 'classical ellipse fitting'}")
-        bar = track_bar(video.frames(src), pose, meta.height, _progress("bar ", meta.n_frames),
-                        background=background_model(src, detector=detector), fps=meta.fps, detector=detector)
-        arrays: dict[str, np.ndarray] = {"bar_xy": bar.xy_px, "bar_r": bar.radius_px, "bar_conf": bar.conf}
+        plates = track_plates(video.frames(src), pose, meta.height, _progress("bar ", meta.n_frames),
+                              background=background_model(src, detector=detector), detector=detector)
+        bar = fuse(plates, pose, meta.fps)
+        arrays: dict[str, np.ndarray] = {"bar_xy": bar.xy_px, "bar_r": bar.radius_px, "bar_conf": bar.conf,
+                                         "settings": np.array(json.dumps(settings))}
         if bar.aspect is not None:
             arrays["bar_aspect"] = bar.aspect
+        for i, pl in enumerate(plates):  # kept so that a later pass can work on the plates and fuse again
+            arrays |= {f"plate{i}_xy": pl.xy_px, f"plate{i}_r": pl.radius_px, f"plate{i}_conf": pl.conf}
+            if pl.aspect is not None:
+                arrays[f"plate{i}_aspect"] = pl.aspect
         if pose is not None:
             arrays |= {"pose_xy": pose.xy_px, "pose_conf": pose.conf}
         # numpy's stub has `allow_pickle: bool` next to **kwds, so any **dict of arrays is rejected
         np.savez_compressed(cache, **arrays)  # ty: ignore[invalid-argument-type]
 
+    # lift type: --lift, then the file name, then the learned classifier, then the rule-based guess
     clip = parse_name(src)
-    lift = args.lift or clip.lift
-    res = analyse(bar, meta.fps, pose, lift=lift, height_m=args.height_cm / 100 if args.height_cm else None)
+    lift, source, guess = args.lift or clip.lift, "auto-detected", None
+    if args.lift:
+        source = "--lift"
+    elif clip.lift:
+        source = "file name"
+    elif not clip.recognised:
+        guess = _classify(args, pose, meta.fps)
+        if guess and guess[1] < CLASSIFIER_MIN_PROB:
+            source += f"; classifier unsure: {guess[0].replace('_', ' ')} {guess[1]:.2f}"
+            guess = None
+        elif guess and guess[0] in LIFTS:
+            lift, source = guess[0], f"classifier, {guess[1]:.2f}"
+        elif guess:
+            if getattr(args, "skip_unsupported", False):
+                raise Unsupported(*guess)
+            source += f"; classifier: {guess[0]} {guess[1]:.2f}, which has no analysis"
+    height = args.height_cm / 100 if args.height_cm else None
+    filled = None
+    if getattr(args, "fill_gaps", False):
+        filled = _fill_gaps(src, out, plates, pose, meta.fps, args.device, args.retrack)
+        if filled is not None:
+            bar = filled[0]
+    res = analyse(bar, meta.fps, pose, lift=lift, height_m=height)
+    if guess and lift and not res.analysis.reps:
+        # The classifier can be confidently wrong. If its lift is nowhere in the bar path, see what the rules find.
+        rules = analyse(bar, meta.fps, pose, lift=None, height_m=height)
+        if rules.analysis.reps and rules.analysis.lift != lift:
+            rules.analysis.notes.insert(0, f"The pose classifier read this as a {lift.replace('_', ' ')} ({guess[1]:.2f}), "
+                                           "but no such lift was found in the bar path, so the lift type was guessed.")
+            source = f"auto-detected; classifier's {lift.replace('_', ' ')} {guess[1]:.2f} found no reps"
+            res, guess = rules, None
+    if getattr(args, "body3d", False):
+        body = _body3d(src, out, res, pose, meta.fps, args.device, args.retrack)
+        if body is not None:
+            notes = res.analysis.notes[:1] if res.analysis.notes[:1] and res.analysis.notes[0].startswith("The pose classifier read") else []
+            res = analyse(bar, meta.fps, pose, lift=res.analysis.lift, height_m=height, body3d=body)
+            res.analysis.notes[:0] = notes
+    if guess and lift:
+        res.analysis.notes.insert(0, f"{_CLASSIFIER_NOTE}{lift.replace('_', ' ')} ({guess[1]:.2f}).")
+    elif guess:
+        res.analysis.notes.insert(0, f"The pose classifier reads this as a {guess[0]} ({guess[1]:.2f}). There is no "
+                                     "dedicated analysis for this exercise yet, so the lift type below was guessed.")
+    if filled is not None:
+        res.analysis.notes.append(filled[1].note())
     if clip.recognised:
         label = f"From the file name: {clip.exercise}" + (f", set {clip.set_number}" if clip.set_number else "")
         label += f", {clip.load_text} ({clip.load_kg:.1f} kg)." if clip.load_kg else "."
@@ -82,6 +216,12 @@ def analyze(args: argparse.Namespace) -> int:
 
     fig = summary_figure(res, out / "bar_path.png", title=f"{src.name} - {res.analysis.lift.replace('_', ' ')}")
     written = [md, js, fig]
+    if not getattr(args, "no_keyframes", False):
+        from .viz.keyframes import contact_sheet
+
+        written.append(contact_sheet(video.frames(src), out / "keyframes.jpg", res, bar, pose))
+    if getattr(args, "review", False):
+        written += _review(out, getattr(args, "review_model", None))
     if not args.no_video:
         from .viz.overlay import render
 
@@ -93,8 +233,9 @@ def analyze(args: argparse.Namespace) -> int:
                                  spawn=args.show))
 
     if getattr(args, "quiet", False):
-        print(f"  {res.analysis.lift}: {len(res.analysis.reps)} reps -> {out}")
+        print(f"  {res.analysis.lift} ({source}): {len(res.analysis.reps)} reps -> {out}")
         return 0
+    print(f"lift: {res.analysis.lift.replace('_', ' ')} ({source})")
     print()
     print(report.to_markdown(res, src.name))
     print("wrote:")
@@ -103,9 +244,97 @@ def analyze(args: argparse.Namespace) -> int:
     return 0
 
 
+def _fill_gaps(src: Path, out: Path, plates: list[BarTrack], pose: PoseTrack | None, fps: float, device: str, redo: bool):
+    """Run (or reuse) the plate gap-filling pass: (the bar fused again, what was done), or None. Never fails the analysis."""
+    from . import gapfill
+
+    if not plates:
+        print("plate gap filling skipped: these tracks were cached without separate plate tracks; pass --retrack-bar")
+        return None
+    ask = gapfill.request(plates, fps)
+    if ask is None:
+        print("plate gap filling skipped: a plate was detected in nearly every frame")
+        return None
+    saved = out / "gapfill.npz"
+    try:
+        got = None if redo else gapfill.answers(saved, ask)
+        if got is not None:
+            print(f"using cached plate gap filling ({saved})")
+        else:
+            print(f"plate gap filling over {int((ask.spans[:, 1] - ask.spans[:, 0] + 1).sum())} frames (this takes a few minutes)")
+            got = gapfill.run(src, ask, saved, device, _to_stderr)
+            sys.stderr.write("\n")
+    except gapfill.GapFillError as e:
+        print(f"plate gap filling skipped: {e}")
+        return None
+    better, outcome = gapfill.fill(plates, ask, got, fps)
+    print(f"plate gap filling: {int(outcome.filled.sum())} of {outcome.wanted} frames without a plate filled")
+    return fuse(better, pose, fps), outcome
+
+
+def _to_stderr(line: str) -> None:
+    sys.stderr.write(f"\r{line}   ")
+    sys.stderr.flush()
+
+
+def _body3d(src: Path, out: Path, res, pose: PoseTrack | None, fps: float, device: str, redo: bool):
+    """Run (or reuse) the 3D body pass over the frames inside lifts. A failure never fails the analysis."""
+    from . import body3d
+
+    if pose is None or not res.analysis.reps:
+        print("3D body pass skipped: it needs pose and at least one rep")
+        return None
+    frames = body3d.lift_frames([(r.start, r.end) for r in res.analysis.reps], len(pose.conf), fps)
+    saved = out / "body3d.npz"
+    try:
+        if saved.exists() and not redo:
+            body = body3d.load(saved)
+            if body3d.covers(body, frames):
+                print(f"using cached 3D body joints ({saved})")
+                return body
+        print(f"3D body pass on {len(frames)} frames (this takes a few minutes)")
+        body = body3d.run(src, pose, frames, saved, device, body3d.progress_to_stderr)
+        sys.stderr.write("\n")
+        return body
+    except body3d.Body3DError as e:
+        print(f"3D body pass skipped: {e}")
+        return None
+
+
+def _review(out: Path, model: str | None) -> list[Path]:
+    """Ask a vision model to check the keyframe sheet. A failed review never fails the analysis."""
+    from . import review
+
+    try:
+        path = review.review_run(out, model)
+    except review.ReviewError as e:
+        print(f"review skipped: {e}")
+        return []
+    verdict = json.loads((out / "review.json").read_text(encoding="utf-8"))["review"]
+    bad = review.problems(verdict)
+    print(f"review: {'disagrees (' + '; '.join(bad) + ')' if bad else 'agrees with the analysis'}")
+    return [path]
+
+
+def review_cmd(args: argparse.Namespace) -> int:
+    """Review runs that already exist: a run folder, or every run folder under a root."""
+    root = Path(args.run)
+    runs = [root] if (root / "analysis.json").exists() else sorted(p.parent for p in root.rglob("analysis.json"))
+    if not runs:
+        print(f"no analysed runs under {root}")
+        return 1
+    done = 0
+    for out in runs:
+        if (out / "review.json").exists() and not args.again:
+            print(f"{out}: already reviewed (pass --again to redo)")
+            continue
+        print(f"{out}:")
+        done += len(_review(out, args.model))
+    return 0 if done or all((r / "review.json").exists() for r in runs) else 1
+
+
 def batch(args: argparse.Namespace) -> int:
     """Analyse every video under a folder, using file names for the lift type, and write an index."""
-    import json
     import traceback
 
     root = Path(args.folder)
@@ -121,30 +350,49 @@ def batch(args: argparse.Namespace) -> int:
         out = out_root / rel.with_suffix("")
         print(f"\n[{i}/{len(files)}] {rel}")
         if clip.recognised and clip.lift is None:
-            rows.append((rel, clip, None, "skipped: no analysis for this exercise yet"))
+            rows.append((rel, clip.exercise, clip, None, "skipped: no analysis for this exercise yet"))
             print("  skipped: no analysis for this exercise yet")
             continue
         try:
-            if not (out / "analysis.json").exists() or args.retrack:
+            stale = args.update_tracks and _cached_before_plates(out / "tracks.npz")
+            if not (out / "analysis.json").exists() or args.retrack or args.retrack_bar or args.again or stale:
                 analyze(argparse.Namespace(
                     video=str(src), out=str(out), lift=None, height_cm=args.height_cm, device=args.device,
                     pose_model=args.pose_model, no_pose=False, no_video=args.no_video, retrack=args.retrack,
-                    cloud=False, cloud_every=2, show=False, quiet=True, classical=False))
-            rows.append((rel, clip, json.loads((out / "analysis.json").read_text(encoding="utf-8")), ""))
+                    retrack_bar=args.retrack_bar or stale,
+                    no_keyframes=args.no_keyframes,
+                    cloud=False, cloud_every=2, show=False, quiet=True, classical=False,
+                    no_classifier=args.no_classifier, skip_unsupported=True,
+                    review=args.review, review_model=args.review_model, body3d=args.body3d,
+                    fill_gaps=args.fill_gaps))
+            d = json.loads((out / "analysis.json").read_text(encoding="utf-8"))
+            rows.append((rel, clip.exercise, clip, d, ""))
+        except Unsupported as e:
+            rows.append((rel, f"{e.exercise} (classifier, {e.prob:.2f})", clip, None,
+                         "skipped: no analysis for this exercise yet"))
+            print(f"  skipped: the classifier reads this as a {e.exercise} ({e.prob:.2f}); no analysis for it yet")
         except Exception as e:  # noqa: BLE001 - one bad clip should not stop a whole session
             traceback.print_exc()
-            rows.append((rel, clip, None, f"failed: {type(e).__name__}: {e}"))
+            rows.append((rel, clip.exercise, clip, None, f"failed: {type(e).__name__}: {e}"))
 
     lines = [f"# {root.name}", "", "| clip | lift | load | reps | peak speed (m/s) | flags | notes |", "|---|---|---|---|---|---|---|"]
-    for rel, clip, d, problem in rows:
+    for rel, exercise, clip, d, problem in rows:
         if d is None:
-            lines.append(f"| {rel.as_posix()} | {clip.exercise} | {clip.load_text} |  |  |  | {problem} |")
+            lines.append(f"| {rel.as_posix()} | {exercise} | {clip.load_text} |  |  |  | {problem} |")
             continue
+        learned = [re.search(r"\((\d\.\d+)\)\.$", n) for n in d["notes"] if n.startswith(_CLASSIFIER_NOTE)]
+        origin = f" (classifier, {learned[0].group(1)})" if learned and learned[0] else ""
         speeds = [r["metrics"].get("peak_velocity_mps", r["metrics"].get("peak_concentric_velocity_mps",
                   r["metrics"].get("jerk_peak_velocity_mps"))) for r in d["reps"]]
         flags = sorted({f["code"] for r in d["reps"] for f in r["findings"] if f["severity"] in ("warn", "fault")})
         note = "UNRELIABLE" if any(n.startswith("UNRELIABLE") for n in d["notes"]) else ""
-        lines.append(f"| [{rel.as_posix()}](<{rel.with_suffix('').as_posix()}/report.md>) | {d['lift'].replace('_', ' ')} | "
+        reviewed = out_root / rel.with_suffix("") / "review.json"
+        if reviewed.exists():
+            from . import review
+
+            bad = review.problems(json.loads(reviewed.read_text(encoding="utf-8"))["review"])
+            note = "; ".join(filter(None, [note, "review: " + ("; ".join(bad) if bad else "agrees")]))
+        lines.append(f"| [{rel.as_posix()}](<{rel.with_suffix('').as_posix()}/report.md>) | {d['lift'].replace('_', ' ')}{origin} | "
                      f"{clip.load_text} | {len(d['reps'])} | {', '.join(f'{v:.2f}' for v in speeds if v is not None)} | "
                      f"{', '.join(flags)} | {note} |")
     out_root.mkdir(parents=True, exist_ok=True)
@@ -169,11 +417,21 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--pose-model", default="balanced", choices=("lightweight", "balanced", "performance"))
     a.add_argument("--no-pose", action="store_true", help="bar only; skips body checks")
     a.add_argument("--no-video", action="store_true", help="skip the annotated overlay video")
+    a.add_argument("--no-keyframes", action="store_true", help="skip the contact sheet of each rep's key frames")
     a.add_argument("--retrack", action="store_true", help="ignore cached tracks")
+    a.add_argument("--retrack-bar", action="store_true", help="track the bar again but keep the cached pose")
     a.add_argument("--classical", action="store_true", help="do not use the learned plate detector even if present")
+    a.add_argument("--no-classifier", action="store_true", help="do not use the learned lift classifier even if present")
     a.add_argument("--cloud", action="store_true", help="also build a 3D point-cloud recording (scene.rrd) for Rerun")
     a.add_argument("--cloud-every", type=int, default=2, help="use every Nth frame for the point cloud")
     a.add_argument("--show", action="store_true", help="open the Rerun viewer when the recording is ready")
+    a.add_argument("--fill-gaps", action="store_true",
+                   help="follow the plates through frames the detector missed with a video segmentation model (needs tools/gapfill)")
+    a.add_argument("--body3d", action="store_true",
+                   help="read leg and trunk angles from a 3D body model (needs the tools/body3d environment)")
+    a.add_argument("--review", action="store_true",
+                   help="send keyframes.jpg to a vision model via OpenRouter to check the reps (needs OPENROUTER_API_KEY)")
+    a.add_argument("--review-model", help="OpenRouter model id for --review")
     a.set_defaults(fn=analyze, quiet=False)
     b = sub.add_parser("batch", help="analyse every video under a folder; lift types come from the file names")
     b.add_argument("folder")
@@ -184,8 +442,23 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--device", default="auto")
     b.add_argument("--pose-model", default="balanced", choices=("lightweight", "balanced", "performance"))
     b.add_argument("--no-video", action="store_true")
+    b.add_argument("--no-keyframes", action="store_true")
     b.add_argument("--retrack", action="store_true")
+    b.add_argument("--retrack-bar", action="store_true", help="track the bar again but keep each clip's cached pose")
+    b.add_argument("--update-tracks", action="store_true",
+                   help="track the bar again only in clips whose tracks were cached by an older version")
+    b.add_argument("--again", action="store_true", help="analyse clips that already have results again, from their cached tracks")
+    b.add_argument("--no-classifier", action="store_true")
+    b.add_argument("--fill-gaps", action="store_true", help="also run the plate gap-filling pass on each clip")
+    b.add_argument("--body3d", action="store_true", help="also run the 3D body pass on each clip")
+    b.add_argument("--review", action="store_true", help="also review each clip's keyframes via OpenRouter")
+    b.add_argument("--review-model")
     b.set_defaults(fn=batch)
+    r = sub.add_parser("review", help="check finished runs with a vision model via OpenRouter (needs OPENROUTER_API_KEY)")
+    r.add_argument("run", help="a run folder, or a folder of run folders")
+    r.add_argument("--model", help="OpenRouter model id (default: $OLY_COACH_REVIEW_MODEL, else the built-in default)")
+    r.add_argument("--again", action="store_true", help="redo runs that already have a review")
+    r.set_defaults(fn=review_cmd)
     args = p.parse_args(argv)
     return args.fn(args)
 

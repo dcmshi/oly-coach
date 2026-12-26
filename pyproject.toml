@@ -45,7 +45,7 @@ line-length = 120
 target-version = "py312"
 # Lint only. The code is deliberately hand-laid-out (aligned tables, packed argument
 # lists), so `ruff format` is not used and must not be added to CI without reformatting.
-extend-exclude = ["data", "models", "runs", "samples"]
+extend-exclude = ["data", "models", "runs", "samples", "experiments"]
 
 [tool.ruff.lint]
 select = [

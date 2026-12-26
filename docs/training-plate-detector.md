@@ -1,10 +1,10 @@
 # Training the plate detector
 
-By default the barbell tracker finds plates with classical ellipse fitting. It needs no model, but it is
-fragile. You can train a small plate detector on your own footage and the tracker will use it instead.
+The barbell tracker uses a learned plate detector whenever it finds a model file, and falls back to
+classical ellipse fitting when it does not. The classical tracker needs no model, but it is fragile.
 
-No trained model is shipped with the repo. The three scripts in `training/` take you from a folder of
-videos to `models/plates.onnx`:
+No trained model is shipped with the repo or published anywhere, so you have to train one on your own
+footage. Three scripts in `training/` take you from a folder of videos to `models/plates.onnx`:
 
 | step | script | output |
 |---|---|---|
@@ -165,8 +165,10 @@ Check that it is in use:
 uv run oly-coach analyze path/to/lift.mp4 --retrack
 ```
 
-The output should include `bar: learned plate detector (models/plates.onnx)`. `--retrack` is needed if
-the clip was analysed before, because cached tracks are reused otherwise.
+The output should include `bar: learned plate detector (models/plates.onnx)`. A cache written by the
+classical tracker is normally noticed and replaced without `--retrack`, but pass it anyway: a cache
+from an older version does not record which tracker made it, and a retrained model with the same file
+name looks the same as the old one.
 
 To compare with the classical tracker on the same clip:
 
@@ -174,10 +176,15 @@ To compare with the classical tracker on the same clip:
 uv run oly-coach analyze path/to/lift.mp4 --retrack --classical --out runs/lift-classical
 ```
 
+`batch` has no `--classical` flag and always uses the model when one is found. `testbed/run.py` has the
+flag, for scoring both trackers on the same labelled clips.
+
 ## How the detector is used
 
 The detector only replaces the per-frame candidate step. Its boxes become plate candidates (centre,
-radius from the longer side, aspect from the side ratio). Linking across frames, the two-plate logic and
+radius from the longer side, aspect from the side ratio, confidence `0.5 + 0.5 × score`). The detector is
+also run once on the background image, and a box that matches a plate found there is flagged as static.
+Linking across frames, the two-plate logic and
 the fusion with the hands are the same as for the classical tracker. See
 [How it works](how-it-works.md#2-bar-tracking).
 

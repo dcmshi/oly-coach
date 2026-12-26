@@ -5,6 +5,7 @@ import pytest
 
 from oly_coach import analysis
 from oly_coach.analysis import HORIZONTAL, analyse, trajectory_type
+from oly_coach.types import KP, PoseTrack
 
 from . import synth
 from .synth import codes
@@ -13,7 +14,8 @@ FPS = synth.FPS
 
 # What a good lift reports, and nothing else.
 CLEAN_SNATCH = {"trajectory_type": "info", "bar_sweep": "good", "pull_speed": "good", "drop": "good"}
-CLEAN_CLEAN = {"trajectory_type": "info", "bar_sweep": "good", "pull_speed": "info"}
+# A clean is described, not judged: the published bar-path values are snatch values.
+CLEAN_CLEAN = {"trajectory_type": "info", "bar_sweep": "info", "pull_speed": "info"}
 CLEAN_JERK = {"jerk_drive": "good"}
 CLEAN_SQUAT = {"bar_path": "good"}
 CLEAN_SQUAT_POSE = {"bar_path": "good", "depth": "good"}
@@ -160,13 +162,54 @@ def test_snatch_only_checks_do_not_apply_to_cleans(kw):
 
 
 @pytest.mark.parametrize(
-    "kw, code",
-    [({"sweep": -0.02}, "bar_away_off_floor"), ({"top_x": 0.10}, "bar_loop_forward"),
-     ({"top_x": 0.06, "catch_x": 0.05}, "caught_forward"), ({"catch_x": -0.01}, "small_loop")],
+    "kw, code, advice",
+    [({"sweep": -0.02}, "bar_away_off_floor", "Keep it close"),
+     ({"top_x": 0.06, "catch_x": 0.05}, "caught_forward", "Missed snatches")],
 )
-def test_horizontal_checks_apply_to_cleans_too(kw, code):
-    assert code in one(analyse(synth.clean(**kw), FPS, lift="clean"))
+def test_horizontal_observations_on_cleans_are_neutral(kw, code, advice):
+    """Where the bar went is still reported for a clean, but as an observation with no snatch norm behind it."""
+    res = analyse(synth.clean(**kw), FPS, lift="clean")
+    assert one(res)[code] == "info"
+    finding = next(f for f in res.analysis.reps[0].findings if f.code == code)
+    assert (finding.threshold, finding.source) == (analysis.UNJUDGED, analysis.NO_CLEAN_NORM)
+    assert advice not in finding.message
     assert code not in one(analyse(synth.clean(), FPS, lift="clean"))
+    snatch = analyse(synth.pull(**kw), FPS, lift="snatch")
+    judged = next(f for f in snatch.analysis.reps[0].findings if f.code == code)
+    assert judged.severity == "fault" and advice in judged.message
+
+
+@pytest.mark.parametrize("kw", [{"top_x": 0.10}, {"top_x": 0.06, "catch_x": 0.05}, {"catch_x": -0.01}])
+def test_snatch_loop_limits_do_not_apply_to_cleans(kw):
+    """Forward swing and loop size are flagged against elite snatch mean and SD only."""
+    assert not {"bar_loop_forward", "small_loop"} & set(one(analyse(synth.clean(**kw), FPS, lift="clean")))
+
+
+CLEAN_VARIANTS = [{}, {"sweep": -0.02}, {"top_x": 0.10}, {"top_x": 0.06, "catch_x": 0.05}, {"catch_x": -0.01},
+                  {"drop": 0.30}, {"tempo": 2.0}]
+
+
+@pytest.mark.parametrize("kw", CLEAN_VARIANTS)
+def test_no_clean_bar_finding_is_judged_or_cites_a_snatch_norm(kw):
+    rep = analyse(synth.clean(**kw), FPS, lift="clean").analysis.reps[0]
+    assert rep.findings
+    for f in rep.findings:
+        assert f.severity == "info", f.code
+        assert f.source not in (analysis.CUNANAN, analysis.NAGAO), f.code
+        assert "elite" not in f.threshold and "Garhammer" not in f.source and "unverified" not in f.source
+
+
+def test_clean_and_jerk_pull_is_not_judged_against_snatch_norms():
+    rep = analyse(synth.clean_and_jerk(), FPS, lift="clean_and_jerk").analysis.reps[0]
+    pull = [f for f in rep.findings if not f.code.startswith("jerk")]
+    assert pull and all(f.severity == "info" and f.source not in (analysis.CUNANAN, analysis.NAGAO) for f in pull)
+    assert all(f.source == analysis.GRABE for f in rep.findings if f.code.startswith("jerk"))
+
+
+def test_bar_that_never_sweeps_back_reads_as_zero_not_minus_zero():
+    res = analyse(synth.pull(sweep=-0.02), FPS, lift="snatch")
+    finding = next(f for f in res.analysis.reps[0].findings if f.code == "bar_away_off_floor")
+    assert "(+0 cm)" in finding.message
 
 
 # ------------------------------------------------- snatch / clean with pose
@@ -245,6 +288,40 @@ def test_body_findings_apply_to_cleans(code):
     bar = synth.clean()
     pose = synth.pose_for_pull(bar, **body_fault(code, bar))
     assert code in one(analyse(bar, FPS, pose, lift="clean"))
+
+
+def hide(pose, names, frames=slice(None)):
+    """The same pose with some keypoints (both sides) not detected in `frames`."""
+    out = synth.PoseTrack(pose.xy_px.copy(), pose.conf.copy())
+    for name in names:
+        for s in ("l", "r"):
+            out.conf[frames, synth.KP[f"{s}_{name}"]] = 0.0
+    return out
+
+
+def finite_metrics(res) -> bool:
+    return all(np.isfinite(v) for r in res.analysis.reps for v in r.metrics.values())
+
+
+def test_elbow_hidden_at_the_start_of_the_pull_gives_no_arm_bend_metric(snatch_bar, snatch_pose):
+    ev = analyse(snatch_bar, FPS, snatch_pose, lift="snatch").analysis.reps[0].events
+    quarter = (ev["peak_velocity"] - ev["liftoff"]) // 4
+    res = analyse(snatch_bar, FPS, hide(snatch_pose, ["elbow"], slice(0, ev["liftoff"] + quarter + 3)), lift="snatch")
+    assert "arm_bend_before_peak_deg" not in res.analysis.reps[0].metrics
+    assert finite_metrics(res) and one(res) == CLEAN_SNATCH
+
+
+def test_elbow_hidden_at_the_catch_gives_no_press_out_metric(snatch_bar, snatch_pose):
+    ev = analyse(snatch_bar, FPS, snatch_pose, lift="snatch").analysis.reps[0].events
+    res = analyse(snatch_bar, FPS, hide(snatch_pose, ["elbow"], slice(ev["catch"] - 20, ev["catch"] + 20)), lift="snatch")
+    assert "elbow_extension_after_catch_deg" not in res.analysis.reps[0].metrics
+    assert finite_metrics(res) and one(res) == CLEAN_SNATCH
+
+
+def test_pull_body_checks_survive_hidden_knees(snatch_bar, snatch_pose):
+    res = analyse(snatch_bar, FPS, hide(snatch_pose, ["knee"]), lift="snatch")
+    assert finite_metrics(res) and one(res) == CLEAN_SNATCH
+    assert res.analysis.reps[0].metrics["torso_tip_first_pull_deg"] == pytest.approx(0, abs=1)
 
 
 def test_body_checks_survive_hidden_feet(snatch_bar):
@@ -386,6 +463,25 @@ def test_squat_depth(crouch, code, severity):
     assert len({"depth", "depth_borderline", "depth_high"} & set(c)) == 1
     below = res.analysis.reps[0].metrics["hip_below_knee_m"]
     assert (below > 0.02) if code == "depth" else (below < -0.03) if code == "depth_high" else (-0.03 <= below <= 0.02)
+
+
+@pytest.mark.parametrize("joint", ["hip", "knee", "shoulder", "ankle"])
+def test_squat_with_a_joint_never_seen_reports_no_depth_from_nan(joint):
+    """The hip is often behind the plates. A NaN depth must not come out as 'good'."""
+    bar = synth.squats(reps=1)
+    pose = hide(synth.pose_for_rack(bar), [joint])
+    if joint == "ankle":  # stature needs the ankles in a few frames
+        pose.conf[:5] = 1.0
+    res = analyse(bar, FPS, pose, lift="back_squat")
+    c = one(res)
+    assert finite_metrics(res)
+    m = res.analysis.reps[0].metrics
+    if joint in ("hip", "knee"):
+        assert not {"depth", "depth_borderline", "depth_high"} & set(c)
+        assert "hip_below_knee_m" not in m and "knee_angle_bottom_deg" not in m
+    else:
+        assert c["depth"] == "good"
+    assert all(np.isfinite(f.value) for f in res.analysis.reps[0].findings)
 
 
 def test_clean_squat_with_pose():
@@ -549,9 +645,23 @@ def test_visibility_is_judged_inside_reps_only(snatch_bar):
     res = analyse(synth.with_conf(snatch_bar, conf), FPS)
     assert not has_note(res, "UNRELIABLE") and not has_note(res, "A plate was visible in")
 
+    start = res0.analysis.reps[0].start
     conf = np.full(len(snatch_bar), 0.35)
-    conf[end + 1:] = 1.0  # and the other way round
+    conf[end + 1:] = 1.0  # and the other way round: seen while standing, then in only a fifth of the lift
+    conf[start: start + (end - start) // 5] = 1.0
     assert has_note(analyse(synth.with_conf(snatch_bar, conf), FPS), "UNRELIABLE")
+
+
+def test_a_lift_with_no_plate_in_view_is_not_a_rep(snatch_bar):
+    """Hands rising with no plate anywhere near them is the lifter walking about, not a lift."""
+    rep = analyse(snatch_bar, FPS).analysis.reps[0]
+    conf = np.ones(len(snatch_bar))
+    conf[rep.start: rep.end + 1] = 0.35
+    res = analyse(synth.with_conf(snatch_bar, conf), FPS)
+    assert res.analysis.reps == [] and has_note(res, "Ignored 1 movement that looked like a lift")
+    # with hardly a plate in the whole clip there is nothing to tell them apart by: keep it, flagged
+    res = analyse(synth.with_conf(snatch_bar, np.full(len(snatch_bar), 0.35)), FPS)
+    assert len(res.analysis.reps) == 1 and has_note(res, "UNRELIABLE") and not has_note(res, "Ignored")
 
 
 def test_unreliable_applies_to_squats():
@@ -579,6 +689,9 @@ def test_no_pose_means_no_stature_and_a_note(snatch_bar):
 def test_height_overrides_the_implied_stature(snatch_bar, snatch_pose):
     res = analyse(snatch_bar, FPS, snatch_pose, height_m=1.80)
     assert res.stature_m == 1.80
+    assert res.stature_given
+    assert not analyse(snatch_bar, FPS, snatch_pose).stature_given
+    assert not analyse(snatch_bar, FPS, height_m=1.80).stature_given  # no pose: nothing to apply it to
     assert res.analysis.m_per_px == pytest.approx(synth.SCALE)  # bar scale is untouched
 
 
@@ -614,6 +727,45 @@ def test_height_does_not_leak_into_the_next_call(snatch_bar):
     analyse(bar, FPS, pose, lift="snatch", height_m=1.70)
     again = analyse(bar, FPS, pose, lift="snatch")
     assert again.analysis.reps[0].metrics["foot_displacement_m"] == pytest.approx(0.07, abs=0.005)
+
+
+def test_consecutive_calls_with_different_heights_are_independent(snatch_bar):
+    bar = snatch_bar
+    pose = synth.pose_for_pull(bar, body_scale=0.7, feet_dx=0.07 * (synth.times(bar) > 1.5))
+
+    def jump(height_m):
+        return analyse(bar, FPS, pose, lift="snatch", height_m=height_m).analysis.reps[0].metrics["foot_displacement_m"]
+
+    tall, short, plain = jump(2.00), jump(1.50), jump(None)
+    assert tall == pytest.approx(0.07 * 2.00 / (0.7 * synth.STATURE), abs=0.005)
+    assert short == pytest.approx(tall * 1.50 / 2.00)
+    assert plain == pytest.approx(0.07, abs=0.005)
+    assert (jump(None), jump(1.50), jump(2.00)) == (plain, short, tall)  # any order, same answers
+    assert not hasattr(analysis, "_BODY_SCALE")  # the scale is passed down, not kept on the module
+
+
+def test_consecutive_squat_calls_with_different_heights_are_independent():
+    bar = synth.squats(reps=1)
+    pose = synth.pose_for_rack(bar, body_scale=0.7)
+
+    def below(height_m):
+        return analyse(bar, FPS, pose, lift="back_squat", height_m=height_m).analysis.reps[0].metrics["hip_below_knee_m"]
+
+    tall, plain, short = below(2.00), below(None), below(1.50)
+    assert plain > 0
+    assert short == pytest.approx(tall * 1.50 / 2.00)
+    assert plain == pytest.approx(tall * 0.7 * synth.STATURE / 2.00, rel=0.03)
+    assert (below(1.50), below(None), below(2.00)) == (short, plain, tall)
+
+
+def test_rep_helpers_default_to_the_plate_scale(snatch_bar, snatch_pose):
+    """_pull and _squat take the body scale as an argument; left out, it is the plate scale."""
+    res = analyse(snatch_bar, FPS, snatch_pose, lift="snatch")
+    rep = res.analysis.reps[0]
+    m, _ = analysis._pull(rep.events, res.bar, res.angles, snatch_pose, "snatch")
+    assert m == pytest.approx(rep.metrics)
+    m2, _ = analysis._pull(rep.events, res.bar, res.angles, snatch_pose, "snatch", body_scale=2 * res.bar.m_per_px)
+    assert m2["foot_displacement_m"] == pytest.approx(2 * m["foot_displacement_m"], abs=1e-9)
 
 
 @pytest.mark.parametrize("body_scale, noted", [(0.7, True), (1.0, False), (1.3, True)])
@@ -694,3 +846,48 @@ def test_analysis_tolerates_tracker_noise_and_dropouts():
     m = res.analysis.reps[0].metrics
     assert m["peak_height_m"] == pytest.approx(truth["peak"], abs=0.03)
     assert m["net_horizontal_m"] == pytest.approx(truth["catch_x"], abs=0.02)
+
+
+def test_a_lift_with_the_lifter_off_the_platform_is_not_a_rep():
+    """The lifter walking up to the phone lifts their hands past the lens; their feet give it away."""
+    x, y = synth.metric(synth.snatch()[0])
+    bar = synth.to_track(x, y)
+    pose = synth.pose_for_pull(bar)
+    assert len(analyse(bar, FPS, pose).analysis.reps) == 1
+    rep = analyse(bar, FPS, pose).analysis.reps[0]
+    walking = PoseTrack(pose.xy_px.copy(), pose.conf)
+    stature = np.nanmedian(pose.point("l_ankle")[:, 1] - pose.point("head")[:, 1])
+    for name in ("l_ankle", "r_ankle"):
+        walking.xy_px[rep.start + 5: rep.start + 25, KP[name], 1] += 0.5 * stature
+    res = analyse(bar, FPS, walking, lift="snatch")
+    assert res.analysis.reps == [] and has_note(res, "away from the platform")
+    assert analyse(bar, FPS, walking).analysis.lift != "snatch"  # nor do the rules take it for a pull
+
+
+def clean_and_two_jerks():
+    """A clean and jerk, the bar lowered to the shoulders, and a second jerk from there."""
+    t = np.arange(0, 12.0, 1 / synth.FPS)
+    y = synth._curve([(0, 0), (0.5, 0), (1.0, 0.40), (1.3, 0.85), (1.45, 0.95), (1.70, 0.80), (1.9, 0.80), (2.8, 1.25),
+                      (4.5, 1.25), (4.85, 1.08), (5.1, 1.45), (5.25, 1.62), (5.45, 1.55), (5.6, 1.55), (6.3, 1.85),
+                      (7.0, 1.85), (7.6, 1.25), (8.6, 1.25), (8.95, 1.08), (9.2, 1.45), (9.35, 1.62), (9.55, 1.55),
+                      (9.7, 1.55), (10.4, 1.85), (12.0, 1.85)], t)
+    return synth.to_track(np.zeros_like(t), y), t
+
+
+def test_a_second_jerk_after_a_clean_and_jerk_is_a_rep_of_its_own(tmp_path):
+    from oly_coach import report
+
+    bar, t = clean_and_two_jerks()
+    res = analyse(bar, synth.FPS, None, lift="clean_and_jerk")
+    first, second = res.analysis.reps
+    assert "liftoff" in first.events and "jerk_end" in first.events
+    assert set(second.events) == {"jerk_dip_start", "jerk_dip_bottom", "jerk_peak_velocity", "jerk_peak_height",
+                                  "jerk_catch", "jerk_end"}
+    assert t[second.events["jerk_dip_bottom"]] == pytest.approx(8.95, abs=0.1) and first.end < second.start
+    assert (second.index, first.index) == (2, 1) and second.metrics  # judged as a jerk
+    md, _ = report.write(res, tmp_path, title="clip")
+    assert "## Rep 2" in md.read_text(encoding="utf-8")
+
+    # one jerk only: nothing is invented from the bar being held overhead and lowered
+    assert len(analyse(synth.clean_and_jerk(), synth.FPS, None, lift="clean_and_jerk").analysis.reps) == 1
+    assert len(analyse(bar, synth.FPS, None, lift="clean").analysis.reps) == 1  # and only where a jerk is expected

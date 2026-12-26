@@ -39,8 +39,15 @@ uv run oly-coach analyze path/to/lift.mp4 --cloud --show
 | `--pose-model` | `balanced` | RTMPose size: `lightweight`, `balanced` or `performance`. |
 | `--no-pose` | off | Track the bar only. Body checks are skipped and the lifter is assumed to face image right. |
 | `--no-video` | off | Do not render `overlay.mp4`. |
+| `--no-keyframes` | off | Do not write `keyframes.jpg`. |
+| `--body3d` | off | Read leg and trunk angles from a 3D body model. See [3D body pass](#3d-body-pass). |
+| `--fill-gaps` | off | Follow the plates through frames the detector missed. See [Plate gap filling](#plate-gap-filling). |
+| `--review` | off | Ask a vision model to check the reps on `keyframes.jpg`. See [Review by a vision model](#review-by-a-vision-model). |
+| `--review-model` | see below | OpenRouter model id for `--review`. |
 | `--retrack` | off | Ignore the cached tracks and run pose and bar tracking again. |
-| `--classical` | off | Use classical ellipse fitting for the plate even if a learned plate detector is present. |
+| `--retrack-bar` | off | Track the bar again but keep the cached pose. For clips cached by an older version, whose bar track cannot be brought up to date otherwise. |
+| `--classical` | off | Use classical ellipse fitting for the plate even if a learned plate detector model is found. |
+| `--no-classifier` | off | Do not use the learned lift classifier even if a model is found. See [How the lift type is chosen](#how-the-lift-type-is-chosen). |
 | `--cloud` | off | Also build the 3D point-cloud recording `scene.rrd`. |
 | `--cloud-every` | `2` | Use every Nth frame for the point cloud. |
 | `--show` | off | Open the Rerun viewer when the recording is ready. Only has an effect with `--cloud`. |
@@ -50,9 +57,19 @@ uv run oly-coach analyze path/to/lift.mp4 --cloud --show
 Tracking is the slow part, so its result is saved as `tracks.npz` in the output directory. A later
 run on the same output directory loads it and prints `using cached tracks`.
 
-The flags that only affect tracking (`--pose-model`, `--no-pose`, `--classical`, and `--device` for
-the trackers) do nothing when a cache is loaded. Pass `--retrack` together with them.
-`--lift`, `--height-cm`, `--no-video` and `--cloud` take effect on a cached run.
+The cache records which pose model was used (or none) and which plate tracker (classical, or the
+detector's model file name). If a later run asks for something else, through `--pose-model`,
+`--no-pose`, `--classical`, or because a plate model has appeared or gone, it prints
+`cached tracks do not match this run (...); retracking` and tracks again.
+
+Pass `--retrack` yourself when:
+
+- you retrained the plate detector under the same file name, or changed tracker code;
+- the cache was written by an older version that did not record its settings. For such a cache only
+  the presence of pose can be checked.
+
+`--device` does not invalidate the cache. `--lift`, `--height-cm`, `--no-classifier`, `--no-video` and
+`--cloud` take effect on a cached run.
 
 ### Which plate tracker runs
 
@@ -63,10 +80,29 @@ bar: classical ellipse fitting
 bar: learned plate detector (models/plates.onnx)
 ```
 
-The learned detector is optional and is not shipped with the repo. It is used when a model file is
-found in one of the locations listed in
-[Training the plate detector](training-plate-detector.md#where-the-model-goes). Otherwise the classical
-tracker is used.
+The learned detector is the default whenever a model file is found in one of the locations listed in
+[Training the plate detector](training-plate-detector.md#where-the-model-goes). No model is shipped
+with the repo or published, so until you train one the classical tracker is used. `--classical` forces
+the classical tracker when a model is present.
+
+The line is printed when the clip is tracked, not when cached tracks are reused.
+
+### How the lift type is chosen
+
+In this order:
+
+1. `--lift`.
+2. The file name, if it names a lift that has an analysis (see [File names](#file-names)).
+3. The learned lift classifier, only when the file name is not recognised at all, pose is available, a
+   classifier model is found, and `--no-classifier` was not passed. Its answer is used when its
+   probability is at least 0.6 and the class is one of the six lifts.
+4. The rules on the bar path and pose (`segment.classify_lift`).
+
+The command prints the result and where it came from, for example `lift: snatch (file name)`,
+`lift: clean (classifier, 0.87)` or `lift: back squat (auto-detected)`.
+
+The classifier is experimental, and no model is shipped or published. Without a model file, step 3 is
+skipped. See [Training the lift classifier](training-lift-classifier.md).
 
 ## `oly-coach batch`
 
@@ -87,7 +123,13 @@ uv run oly-coach batch path/to/session --match snatch --limit 5 --no-video
 | `--device` | `auto` | As for `analyze`. |
 | `--pose-model` | `balanced` | As for `analyze`. |
 | `--no-video` | off | Do not render overlay videos. |
+| `--no-keyframes` | off | Do not write the keyframe contact sheets. |
 | `--retrack` | off | Re-run tracking and analysis for every clip. |
+| `--retrack-bar` | off | Track the bar again in every clip, keeping each clip's cached pose. |
+| `--update-tracks` | off | Track the bar again only in clips whose tracks were cached by an older version; the rest are left alone. Safe to rerun after an interruption. |
+| `--again` | off | Analyse clips that already have results again, from their cached tracks. Without it (or a retrack flag) such clips are only listed. |
+| `--fill-gaps`, `--body3d` | off | As for `analyze`, on every clip. |
+| `--no-classifier` | off | As for `analyze`. |
 
 What it does:
 
@@ -96,6 +138,10 @@ What it does:
   nothing about the lift is analysed with auto-detection.
 - Skips a clip whose name is a recognised exercise that has no analysis yet. The index row says
   `skipped: no analysis for this exercise yet`.
+- For a file whose name is not recognised, uses the learned lift classifier if a model is found (see
+  [How the lift type is chosen](#how-the-lift-type-is-chosen)). If the classifier is confident that the
+  clip is an exercise with no analysis (a press or a pull), the clip is tracked, then skipped with the
+  same index note.
 - Writes each clip's outputs to `<out>/<relative path without extension>/`.
 - Skips the analysis of a clip that already has `analysis.json` in its output folder, and reuses that
   file for the index. Pass `--retrack` to redo it. A changed `--height-cm` alone does not trigger a
@@ -109,7 +155,7 @@ At the end it writes `<out>/index.md`, a table with one row per clip:
 | column | content |
 |---|---|
 | clip | Relative path, linked to that clip's `report.md` |
-| lift | The lift that was analysed (or the exercise name from the file, for skipped and failed clips) |
+| lift | The lift that was analysed, followed by `(classifier, 0.87)` when the classifier chose it. For skipped and failed clips, the exercise name from the file, or the classifier's class |
 | load | Load from the file name |
 | reps | Number of reps found |
 | peak speed (m/s) | One value per rep: `peak_velocity_mps`, else `peak_concentric_velocity_mps`, else `jerk_peak_velocity_mps` |
@@ -125,6 +171,10 @@ Each analysed video gets a folder with these files:
 | `report.md` | Notes, then per rep: findings and a table of all metrics |
 | `analysis.json` | The same data, machine-readable |
 | `bar_path.png` | Bar path per rep and vertical bar speed over time |
+| `body3d.npz` | 3D joints for the frames inside lifts (only with `--body3d`) |
+| `gapfill.npz` | Where the segmentation model followed each plate (only with `--fill-gaps`) |
+| `review.md`, `review.json` | A vision model's check of the reps (only with `--review` or `oly-coach review`) |
+| `keyframes.jpg` | Contact sheet for checking the reps by eye (not with `--no-keyframes`). See below |
 | `overlay.mp4` | The video with skeleton, plate and bar path drawn on it (not with `--no-video`) |
 | `scene.rrd` | 3D recording for Rerun (only with `--cloud`) |
 | `tracks.npz` | Cached pose and bar tracks |
@@ -134,18 +184,23 @@ Each analysed video gets a folder with these files:
 ### `report.md`
 
 The header gives the lift, the number of reps found, the scale in millimetres per pixel, and the
-lifter height. The height is the one implied by the plate scale, or the value of `--height-cm` if you
-passed it.
+lifter height. The height line reads `Lifter height implied by that scale` when it comes from the plate
+scale, and `Lifter height as given` when you passed `--height-cm`.
 
 Lines starting with `>` are notes about the whole clip. Read them first:
 
 | note | meaning |
 |---|---|
 | `From the file name: ...` | Exercise, set and load parsed from the file name |
+| `Lift type from the pose classifier: ...` | The learned classifier chose the lift, with its probability |
+| `The pose classifier read this as a ..., but no such lift was found ...` | The classifier was confident, but its lift gave no reps, so the rule-based guess was used instead |
+| `Ignored N movement(s) that looked like a lift ...` | A candidate rep was dropped because no plate was in view for it, or the lifter's feet were far from where they stand for the rest of the clip (walking to or past the camera) |
+| `The pose classifier reads this as a ...` | The classifier is confident the clip is an exercise with no analysis (a press or a pull). The lift type was then guessed by the rules |
 | `Detected lift: ...` | The lift type was guessed, with the reason |
-| `Camera is about N° off side-on ...` | The plate looks like an ellipse. Horizontal bar checks are left out. See [Filming](filming.md) |
+| `Camera is about N° off side-on ...` | The view is more than about 32° off side-on, judged from the plate's shape and, when both plates are tracked, from how far apart they appear. Horizontal bar and foot checks are left out. See [Filming](filming.md) |
 | `Scale check: ...` | The plate scale implies a lifter height outside 1.45-2.05 m. Either the camera is oblique (pass `--height-cm`), or the tracked ring is not a 450 mm plate |
-| `A plate was visible in N% of the frames inside lifts ...` | Between 30% and 70% of in-rep frames had a detected plate. The rest of the path follows the wrists |
+| `The bar reached the top edge of the frame during a lift ...` | Inside a rep the bar came within three quarters of a plate radius of the top of the picture, so the plates were cut off there. Lockout and catch height are not measured reliably. Move the camera back or lower |
+| `A plate was visible in N% of the frames inside lifts ...` | Between 30% and 70% of in-rep frames had a detected plate. The rest of the path follows the hands |
 | `UNRELIABLE: ...` | Fewer than 30% of in-rep frames had a detected plate. All findings except `info` ones are removed. Check `overlay.mp4` |
 | `No complete rep was found in the bar trajectory.` | Segmentation found nothing. Check the lift type and the overlay |
 | `Velocity loss across the set: ...` | Squats with three or more reps: drop in mean concentric speed from the fastest rep to the last |
@@ -184,7 +239,10 @@ findings lists every metric for that rep. [Metrics and findings](metrics.md) exp
     }
   ],
   "notes": ["..."],
-  "stature_m": 1.75
+  "stature_m": 1.75,
+  "stature_source": "given",   // "given" (--height-cm), "plate" (from the plate scale), or null
+  "filter": {"type": "butterworth", "order": 4, "zero_lag": true, "cutoff_hz": 6.0,
+             "residual_analysis_cutoff_hz": 3.0}   // see How it works; the last is a diagnostic
 }
 ```
 
@@ -199,13 +257,123 @@ axes have equal scale.
 Right panel: vertical bar speed over time, one coloured segment per rep. Nothing is drawn between reps.
 Events are labelled on the first rep only.
 
+### `keyframes.jpg`
+
+The quickest way to check that the reps are real and the events sit where they should. It shows the
+video frame at every event of every rep (start, bottom, peak speed, catch and so on), labelled with the
+frame number and event, with the skeleton and the bar position drawn on. The bar dot is green where a
+plate was detected and amber where the position was carried by the hands.
+
+Under the frames is the bar height over the whole clip, green and amber in the same way, with each rep
+boxed. A lift with no box is a missed rep; a box over walking or re-racking is an invented one; two dips
+inside one jerk box mean the dip timing belongs to the wrong dip.
+
+If no rep was found, the sheet shows ten frames spread evenly over the clip instead, which is enough to
+see what the lift was.
+
+To redo the sheet after a change to the analysis, run `analyze` again: it reuses the cached tracks, so
+it takes seconds.
+
+## Plate gap filling
+
+Optional, off by default, and it needs a separate environment (see `tools/gapfill/README.md`).
+
+The plate detector looks at one frame at a time, so it loses a plate that is blurred in the pull or
+half hidden at the catch, and the bar is then placed from the wrists (amber on the keyframe sheet).
+With `--fill-gaps`, a confident detection of each plate is handed to a video segmentation model
+(SAM 2.1), which follows that one object through the clip. Its position is used on the frames in
+which no plate was detected.
+
+```
+uv run oly-coach analyze clip.mp4 --fill-gaps
+```
+
+- It adds a few minutes per clip on a GPU. On a CPU it is too slow to use.
+- The model's track is not taken on trust. A plate's track is used only if it agrees with the
+  detector where both saw the plate (within a quarter of a plate radius, typically) and never
+  strays more than a radius from it. Within it, a frame is used only if the mask is about the
+  size and as convex as it was where the detector agreed, which rules out a half-hidden plate,
+  and if it continues the detections next to it. Everything else still follows the wrists.
+- The report says how many frames were filled, and names any plate whose track was refused.
+- The result is saved as `gapfill.npz` in the run folder and reused; `--retrack` recomputes it.
+- It needs the separate plate tracks, which are saved with the tracks since this pass was added.
+  For a clip cached before that, pass `--retrack-bar` once.
+- It makes plate-less frames plate-based; it does not by itself fix a bar that is in the wrong
+  place while a plate is seen.
+- Checked so far on a handful of clips from one lifter. Not tested: a plate that leaves the frame,
+  plates changed between reps, steel plates.
+
+## 3D body pass
+
+Optional, off by default, and it needs a separate environment (see `tools/body3d/README.md`).
+
+Joint angles are normally measured in the image, which is only right from a true side view. With
+`--body3d`, a monocular body-mesh model (GEM-X) is run on the frames inside each lift, with 0.75 s
+either side, and knee, hip, ankle, trunk-lean and shin-lean angles are read from its 3D joints, so
+they do not depend on where the camera stood. Left and right legs are averaged.
+
+```
+uv run oly-coach analyze clip.mp4 --body3d
+uv run oly-coach batch path/to/session --body3d
+```
+
+- The joints are saved as `body3d.npz` in the run folder and reused; `--retrack` recomputes them.
+- It adds minutes per clip and needs a GPU that PyTorch can use.
+- Elbow angles, hip-below-knee depth and everything about the bar are unchanged. Reps and events
+  do not move.
+- If the environment is missing or the model fails, `3D body pass skipped: ...` is printed and the
+  analysis finishes with the image-plane angles.
+- Trunk and shin lean are measured from the lifter's own standing posture (the median over frames
+  with straight knees and hips), not from the model's vertical. On real clips the model placed a
+  lifter standing straight 6 to 11° behind vertical, and it is least certain along the line of
+  sight, which is where a lifter filmed from behind leans. The report gives the amounts taken off.
+- Accuracy: checked against marker motion capture on unloaded squats (108 squats, nine recordings,
+  two cameras; `testbed/validate_body3d.py`). Mean absolute error over all views: knee 5.5°, hip
+  5.9°, ankle 4.7°, and no worse than 8° from any one view. The image-plane angles were close to
+  that only from the side (knee 7°, hip 8°) and 24 to 36° off from the half-profile and the front,
+  always reading the joint as straighter than it was. Trunk lean is the weak spot: at the bottom of
+  the squat the 3D pass read the trunk 8° (side), 11° (half-profile) and 16° (front) more upright
+  than it was. Treat trunk findings with care.
+- Limits: the model takes the camera to be level and assumes its focal length, and it has not been
+  checked on lifts with a bar and plates in front of the body. The report says when these angles
+  are in use and gives the mean left-right difference as a sanity check.
+
+## Review by a vision model
+
+Optional, off by default. `--review` sends `keyframes.jpg` and the rep events to a vision model
+through [OpenRouter](https://openrouter.ai) and asks what a person would check on the sheet: is each
+boxed rep a real lift, is there a lift with no box, are the events on the right frames, is the lift
+type right. The answer is written to `review.md` and `review.json` in the run folder, and `batch` puts
+it in the notes column of `index.md`.
+
+```
+export OPENROUTER_API_KEY=...            # PowerShell: $env:OPENROUTER_API_KEY = "..."
+uv run oly-coach analyze clip.mp4 --review
+uv run oly-coach batch path/to/session --review
+uv run oly-coach review runs/session     # review runs that already exist; --again to redo
+```
+
+Things to know:
+
+- **It sends frames of your video to a third party** (OpenRouter and the model's provider). The file
+  name, path and load are not sent. Nothing is sent without `--review` or the `review` command.
+- It never changes the measurements or the rep count. It is a prompt to look at the sheet, and it can
+  be wrong in both directions.
+- A failed review (no key, network, a model that will not answer in the expected shape) prints
+  `review skipped: ...` and the analysis finishes normally.
+- The model is `--review-model` / `--model`, else `$OLY_COACH_REVIEW_MODEL`, else the default in
+  `review.py`. Any OpenRouter model that takes images and supports structured output can be used.
+
+To choose a model, `testbed/compare_reviewers.py` runs several over the same runs and scores them
+against answers you write down (see the top of that file).
+
 ### `overlay.mp4`
 
 | element | meaning |
 |---|---|
 | White lines and dots | The tracked skeleton |
 | Green circle | The tracked bar position, drawn with the plate's radius. A plate was detected in this frame |
-| Amber circle | No plate detected in this frame; the position is the midpoint of the wrists |
+| Amber circle | No plate detected in this frame. In a short dropout (under about 0.3 s) the position is interpolated between the plate positions on either side; in a longer one it follows the wrists |
 | White dot | The smoothed bar position used for the metrics |
 | Coloured line | Bar path of the current rep, coloured by bar speed (0 to 2.5 m/s) |
 | Grey vertical line | Vertical through the bar position at the start of the rep |
@@ -257,6 +425,7 @@ gives exercise `tempo clean + jerk`, lift `clean_and_jerk`, set 2, load 165 lb (
 
 | part | rule |
 |---|---|
+| separators | Underscores and hyphens are read as spaces, so `snatch_set_2` is the same as `snatch set 2`. |
 | load | `@` followed by a number, then optionally `lb`, `lbs`, `kg` or `kgs`. Without a unit the number is taken as pounds. |
 | set | The word `set` followed by a number (`set 2`, `set2`). |
 | exercise | Everything before the first `set N` or `@`. |
@@ -268,7 +437,8 @@ The exercise text is tested against these patterns in order. The first match win
 | `press in split` | recognised, not analysed |
 | `snatch push press` | recognised, not analysed |
 | the word `ext`, `extension` or `pull` | recognised, not analysed |
-| `clean` then `+`, `and` or `&` then `jerk` | `clean_and_jerk` |
+| `overhead squat` or `snatch balance` | recognised, not analysed |
+| `clean` then `jerk`, with or without `+`, `and` or `&` between them; or `c&j` | `clean_and_jerk` |
 | `push press` | `jerk` |
 | `jerk` | `jerk` |
 | `snatch` | `snatch` |
@@ -278,11 +448,12 @@ The exercise text is tested against these patterns in order. The first match win
 
 Consequences worth knowing:
 
-- Words must be separated by spaces. `front_squat.mp4` is not recognised.
+- `front_squat.mp4` and `front-squat.mp4` are read as `front squat`.
 - Because order matters, `snatch pull` and `clean pull` are "recognised, not analysed", and a push press
   is analysed as a jerk.
-- `clean jerk` without `+`, `and` or `&` matches the `jerk` row.
-- Any other name containing the word `squat` (for example an overhead squat) is analysed as a back squat.
+- `clean jerk` and `clean-jerk` are a clean & jerk. A clean followed by anything else before the jerk
+  (for example `clean + front squat + jerk`) matches the `jerk` row.
+- Any other name containing the word `squat` (for example a pause squat) is analysed as a back squat.
 - Modifiers such as `tempo`, `pause`, `power`, `hang` are read but do not change the analysis.
 
 "Recognised, not analysed" means the name is understood but there is no analysis for that exercise yet.
@@ -290,6 +461,6 @@ Consequences worth knowing:
 the report. Pass `--lift` to choose the analysis yourself.
 
 A name that matches nothing (a camera file name, for instance) is not recognised. The lift type is then
-auto-detected.
+auto-detected: by the learned classifier if a model is found, otherwise by the rules.
 
 `--lift` on `analyze` always overrides the file name.

@@ -28,6 +28,7 @@ def all_results():
     return {
         "snatch": analyse(bar, FPS),
         "snatch_pose": analyse(bar, FPS, synth.pose_for_pull(bar)),
+        "snatch_height": analyse(bar, FPS, synth.pose_for_pull(bar), height_m=1.80),
         "clean_and_jerk": analyse(cj, FPS, synth.pose_for_pull(cj)),
         "squat_pose": analyse(sq, FPS, synth.pose_for_rack(sq)),
         "jerk": analyse(synth.jerks(), FPS),
@@ -54,6 +55,7 @@ def test_to_dict_round_trips_through_json(name):
     assert back["facing"] == res.analysis.facing
     assert back["notes"] == res.analysis.notes
     assert back["stature_m"] == (pytest.approx(res.stature_m) if res.stature_m else None)
+    assert back["stature_source"] == (("given" if res.stature_given else "plate") if res.stature_m else None)
     assert len(back["reps"]) == len(res.analysis.reps)
     for got, rep in zip(back["reps"], res.analysis.reps):
         assert got["index"] == rep.index and (got["start"], got["end"]) == (rep.start, rep.end)
@@ -80,6 +82,25 @@ def test_to_dict_does_not_alias_the_analysis(snatch_res):
     assert snatch_res.analysis.reps[0].metrics["peak_height_m"] > 0
 
 
+@pytest.mark.parametrize("name, source", [("snatch", None), ("snatch_pose", "plate"), ("snatch_height", "given"),
+                                          ("squat_pose", "plate"), ("no_reps", None)])
+def test_to_dict_says_where_the_stature_came_from(name, source):
+    d = report.to_dict(RESULTS[name])
+    assert d["stature_source"] == source
+    assert (d["stature_m"] is None) == (source is None)
+
+
+def test_result_built_without_the_new_field_reads_as_plate_estimate():
+    """Callers that build Result with four arguments keep working, and keep the old wording."""
+    from oly_coach.analysis import Result
+
+    old = RESULTS["snatch_pose"]
+    res = Result(old.analysis, old.bar, old.angles, 1.75)
+    assert res.stature_given is False
+    assert report.to_dict(res)["stature_source"] == "plate"
+    assert "**Lifter height implied by that scale:** 1.75 m" in report.to_markdown(res)
+
+
 # --------------------------------------------------------------- markdown
 
 
@@ -99,6 +120,24 @@ def test_markdown_default_title_and_underscores(squat_res):
     assert md.startswith("# Lift analysis\n")
     assert "**Lift:** back squat" in md and "back_squat" not in md
     assert "**Lifter height implied by that scale:** 1.69 m" in md
+
+
+def test_markdown_says_when_the_height_was_given():
+    given, implied = report.to_markdown(RESULTS["snatch_height"]), report.to_markdown(RESULTS["snatch_pose"])
+    assert "**Lifter height as given:** 1.80 m" in given
+    assert "implied by that scale" not in given
+    assert f"**Lifter height implied by that scale:** {RESULTS['snatch_pose'].stature_m:.2f} m" in implied
+    assert "as given" not in implied
+    # the bar scale line is the plate's either way
+    assert "**Scale:** 4.50 mm per pixel (from the 450 mm plate)" in given
+
+
+def test_markdown_clean_findings_do_not_cite_snatch_norms():
+    md = report.to_markdown(RESULTS["clean_and_jerk"])
+    assert "no verified clean-specific norm" in md
+    for line in md.splitlines():
+        if line.startswith("- ") and "Jerk" not in line and "jerk" not in line:
+            assert "reference: elite" not in line and "Nagao" not in line and "Garhammer" not in line, line
 
 
 def test_markdown_notes_are_block_quotes(snatch_res):
@@ -176,3 +215,16 @@ def test_write_overwrites_and_keeps_non_ascii(tmp_path):
     assert text.startswith("# snatch – 60 kg") and "° off side-on" in text
     assert any("off side-on" in n for n in json.loads(js.read_text(encoding="utf-8"))["notes"])
     assert sorted(p.name for p in tmp_path.iterdir()) == ["analysis.json", "report.md"]
+
+
+def test_report_states_the_filter_and_its_cutoff():
+    from oly_coach.signal import CUTOFF_HZ
+
+    bar = synth.snatch()[0]
+    res = analyse(bar, synth.FPS)
+    d = report.to_dict(res)
+    assert d["filter"]["type"] == "butterworth" and d["filter"]["order"] == 4 and d["filter"]["zero_lag"] is True
+    assert d["filter"]["cutoff_hz"] == CUTOFF_HZ == 6.0
+    assert d["filter"]["residual_analysis_cutoff_hz"] is None or 1.0 <= d["filter"]["residual_analysis_cutoff_hz"] <= 24.0
+    json.dumps(d)  # still serialisable
+    assert "**Filter:** 4th-order zero-lag Butterworth low-pass at 6 Hz on the bar path (60 fps video)" in report.to_markdown(res)

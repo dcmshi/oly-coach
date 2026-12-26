@@ -95,9 +95,13 @@ def track_lifter(frames: Iterable[np.ndarray], estimator: PoseEstimator, progres
     for j in order:
         if j != main and not (0.4 * size[main] <= size[j] and len(tracks[j]["frames"]) >= 15):
             continue
-        if used & tracks[j]["frames"].keys():
+        # A track that mostly coincides with one already taken is someone else. A brief overlap is
+        # not: when a passer-by hides the lifter, the lifter's old track can follow the passer-by for
+        # a few frames while the lifter, back in view, has already started a new one.
+        fresh = tracks[j]["frames"].keys() - used
+        if len(fresh) < 0.8 * len(tracks[j]["frames"]):
             continue
-        for i, (k, s_) in tracks[j]["frames"].items():
-            xy[i], conf[i] = k, s_
+        for i in fresh:
+            xy[i], conf[i] = tracks[j]["frames"][i]
         used |= tracks[j]["frames"].keys()
     return PoseTrack(xy_px=xy, conf=conf)

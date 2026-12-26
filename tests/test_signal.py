@@ -95,9 +95,10 @@ def test_despike_2d():
 def test_smooth_reproduces_a_quadratic_and_its_derivatives(fps):
     t = np.arange(0, 2, 1 / fps)
     x = 3 * t**2 + 2 * t + 1
-    assert np.allclose(smooth(x, fps), x, atol=1e-8)
-    assert np.allclose(smooth(x, fps, deriv=1), 6 * t + 2, atol=1e-6)
-    assert np.allclose(smooth(x, fps, deriv=2), 6.0, atol=1e-5)
+    inner = slice(int(0.25 * fps), -int(0.25 * fps))  # the ends of a curved record are not followed exactly
+    assert np.allclose(smooth(x, fps)[inner], x[inner], atol=0.01)
+    assert np.allclose(smooth(x, fps, deriv=1)[inner], (6 * t + 2)[inner], atol=0.05)
+    assert np.allclose(smooth(x, fps, deriv=2)[inner], 6.0, atol=0.3)
 
 
 def test_smooth_derivative_of_a_sine():
@@ -141,7 +142,7 @@ def test_smooth_inputs_too_short_to_filter(n):
 
 
 @pytest.mark.parametrize("n", [4, 5, 6, 9])
-def test_smooth_short_inputs_shrink_the_window(n):
+def test_smooth_short_inputs_are_differentiated_unfiltered(n):
     x = 2.0 * np.arange(n)
     assert np.allclose(smooth(x, 60.0), x)
     assert np.allclose(smooth(x, 60.0, deriv=1), 120.0)
@@ -198,3 +199,54 @@ def test_angle_deg_tracks_and_degenerate_points():
 def test_from_vertical_deg(upper, facing, expected):
     got = from_vertical_deg(np.zeros((1, 2)), np.array([upper], float), facing)
     assert got[0] == pytest.approx(expected)
+
+
+# ------------------------------------------------------------------- Butterworth behaviour
+
+
+@pytest.mark.parametrize("fps", [30.0, 60.0, 240.0])
+def test_smooth_is_three_db_down_at_the_cutoff_and_has_no_lag(fps):
+    """4th-order zero-lag Butterworth: amplitude 1/sqrt(2) at the cut-off whatever the frame rate, phase untouched."""
+    from oly_coach.signal import CUTOFF_HZ
+
+    t = np.arange(0, 6, 1 / fps)
+    inner = slice(int(fps), -int(fps))
+    at_cutoff = np.sin(2 * np.pi * CUTOFF_HZ * t)
+    out = smooth(at_cutoff, fps)
+    assert np.std(out[inner]) / np.std(at_cutoff[inner]) == pytest.approx(1 / np.sqrt(2), abs=0.01)
+    assert np.corrcoef(out[inner], at_cutoff[inner])[0, 1] > 0.999  # in phase
+    slow = np.sin(2 * np.pi * 1.0 * t)  # a lift's own movement passes untouched
+    assert np.allclose(smooth(slow, fps)[inner], slow[inner], atol=0.01)
+    fast = np.sin(2 * np.pi * 12.0 * t)  # jitter is removed
+    assert np.max(np.abs(smooth(fast, fps)[inner])) < 0.15
+
+
+def test_cutoff_argument_changes_the_filter():
+    t = np.arange(0, 4, 1 / 60)
+    x = np.sin(2 * np.pi * 5.0 * t)
+    inner = slice(60, -60)
+    assert np.max(np.abs(smooth(x, 60.0, cutoff_hz=10.0)[inner])) > 0.9
+    assert np.max(np.abs(smooth(x, 60.0, cutoff_hz=2.0)[inner])) < 0.1
+
+
+def test_residual_cutoff_finds_where_the_signal_ends_and_the_noise_begins():
+    from oly_coach.signal import residual_cutoff
+
+    rng = np.random.default_rng(3)
+    fps = 60.0
+    t = np.arange(0, 10, 1 / fps)
+    noise = rng.normal(0, 0.003, len(t))
+    slow = 0.3 * np.sin(2 * np.pi * 0.5 * t) + noise
+    quick = slow + 0.1 * np.sin(2 * np.pi * 5.0 * t)
+    f_slow, f_quick = residual_cutoff(slow, fps), residual_cutoff(quick, fps)
+    assert f_slow is not None and f_quick is not None
+    assert f_slow < 4.0 < 5.0 < f_quick <= 0.4 * fps
+
+
+def test_residual_cutoff_needs_a_signal():
+    from oly_coach.signal import residual_cutoff
+
+    assert residual_cutoff(np.zeros(100), 60.0) is None  # flat
+    assert residual_cutoff(np.arange(10.0), 60.0) is None  # too short
+    assert residual_cutoff(np.full(100, NAN), 60.0) is None
+    assert residual_cutoff(np.sin(np.arange(100.0)), 6.0) is None  # too few frequencies to fit a line to

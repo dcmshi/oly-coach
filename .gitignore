@@ -13,3 +13,16 @@ testbed/manifest.json
 testbed/manifest.*.json
 !testbed/manifest.example.json
 testbed/out/
+testbed/review_truth.json
+
+# experiments (SAM 2 plate-tracking spike)
+experiments/.venv-*/
+experiments/*/out/
+experiments/*/checkpoints/
+experiments/*/third_party/
+# experiments (3D body-mesh spike): cloned upstream source, staged ffmpeg binary
+experiments/*/vendor/
+experiments/*/bin/
+# optional 3D body-pose pass: its environment and downloaded code/weights
+tools/body3d/.venv/
+tools/body3d/home/

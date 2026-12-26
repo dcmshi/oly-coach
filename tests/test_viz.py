@@ -5,7 +5,7 @@ import pytest
 
 from oly_coach import video
 from oly_coach.analysis import analyse
-from oly_coach.viz import overlay
+from oly_coach.viz import keyframes, overlay
 from oly_coach.viz.plots import SERIES, summary_figure
 
 from . import synth
@@ -170,3 +170,69 @@ def test_render_with_no_frames_raises(tmp_path):
     with pytest.raises(ValueError, match="no frames"):
         overlay.render([], tmp_path / "overlay.mp4", FPS, analyse(bar, FPS), bar)
     assert not (tmp_path / "overlay.mp4").exists()
+
+
+# ---------------------------------------------------------- keyframe contact sheet
+
+
+def jpeg_size(path) -> tuple[int, int]:
+    import cv2
+
+    img = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    return img.shape[1], img.shape[0]
+
+
+def test_wanted_frames_are_the_rep_events():
+    bar, pose = small_snatch()
+    res = analyse(bar, FPS, pose)
+    want = keyframes.wanted(res, len(bar))
+    rep = res.analysis.reps[0]
+    assert set(want) == set(rep.events.values())
+    assert all(label.startswith("r1 ") for label in want.values())
+    # events that share a frame share a tile
+    assert sum(label.count(" / ") + 1 for label in want.values()) == len(rep.events)
+
+
+def test_wanted_frames_spread_over_the_clip_when_there_are_no_reps():
+    bar = synth.to_track(np.zeros(100), np.zeros(100), origin=(120.0, 150.0))
+    res = analyse(bar, FPS, lift="snatch")
+    want = keyframes.wanted(res, len(bar))
+    assert sorted(want) == [5, 15, 25, 35, 45, 55, 65, 75, 85, 95]
+    assert set(want.values()) == {"no reps found"}
+    assert keyframes.wanted(res, 0) == {}
+
+
+def test_contact_sheet_has_a_tile_per_event_frame_and_the_trace(tmp_path):
+    bar, pose = small_snatch()
+    res = analyse(bar, FPS, pose)
+    n = len(keyframes.wanted(res, len(bar)))
+    grey = np.full((*SIZE, 3), 90, np.uint8)
+    path = keyframes.contact_sheet((grey for _ in range(len(bar))), tmp_path / "deep" / "keyframes.jpg", res, bar, pose)
+    tile_w = round(SIZE[1] * keyframes.TILE_HEIGHT / SIZE[0])
+    rows = -(-n // keyframes.PER_ROW)
+    assert jpeg_size(path) == (tile_w * min(n, keyframes.PER_ROW), rows * keyframes.TILE_HEIGHT + 260)
+
+
+def test_contact_sheet_without_pose_and_with_gaps(tmp_path):
+    bar, _ = small_snatch()
+    res = analyse(bar, FPS)
+    bar.xy_px[:] = np.nan  # nothing to mark; must still draw
+    grey = np.full((*SIZE, 3), 90, np.uint8)
+    assert keyframes.contact_sheet([grey] * len(bar), tmp_path / "k.jpg", res, bar).exists()
+
+
+def test_contact_sheet_with_no_frames_raises(tmp_path):
+    bar, _ = small_snatch()
+    with pytest.raises(ValueError, match="no frames"):
+        keyframes.contact_sheet([], tmp_path / "k.jpg", analyse(bar, FPS), bar)
+
+
+def test_height_trace_boxes_each_rep():
+    bar = synth.to_track(*synth.metric(synth.squats(reps=2)), origin=(120.0, 150.0))
+    res = analyse(bar, FPS, synth.pose_for_rack(bar))
+    plot = keyframes.height_trace(res, bar, 600)
+    assert plot.shape == (260, 600, 3)
+    blue = (plot[:, :, 0] > 150) & (plot[:, :, 1] < 60) & (plot[:, :, 2] < 60)
+    assert blue.any() and len(res.analysis.reps) == 2
+    flat = keyframes.height_trace(analyse(bar, FPS, lift="snatch"), bar, 1)
+    assert flat.shape == (260, 1, 3)

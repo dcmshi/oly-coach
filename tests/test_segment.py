@@ -367,3 +367,105 @@ def test_front_vs_back_squat_is_not_guessed_when_the_arms_are_hidden():
     pose.conf[:, [synth.KP[f"{s}_{n}"] for s in "lr" for n in ("shoulder", "elbow")]] = 0.0
     got, reason = segment.classify_lift(synth.kin(bar, pose), pose)
     assert got == "back_squat" and "no pose to tell front from back" in reason
+
+
+def rehearsed_jerk() -> np.ndarray:
+    """A deep dip with no drive, a pause, then the jerk proper; the bar is then held and lowered to the rack."""
+    t = np.arange(0, 12, 1 / FPS)
+    return synth._curve([(0, 0), (1.0, 0), (1.4, -0.25), (1.9, 0), (4.0, 0), (4.35, -0.15), (4.6, 0.20), (4.75, 0.37),
+                         (5.0, 0.40), (5.6, 0.60), (8.0, 0.60), (9.0, 0.0), (12, 0.0)], t)
+
+
+def test_jerk_dip_is_the_one_the_drive_comes_out_of():
+    """Lifters rehearse the dip. Its timing must not be credited to the jerk that follows."""
+    y = rehearsed_jerk()
+    k = synth.kin(synth.to_track(np.zeros_like(y), y, origin=(400.0, 600.0)))
+    (r,) = segment.jerk_reps(k)
+    assert r.events["jerk_dip_start"] / FPS == pytest.approx(4.0, abs=0.15)
+    assert r.events["jerk_dip_bottom"] / FPS == pytest.approx(4.35, abs=0.05)
+    assert k.y[r.events["jerk_dip_bottom"]] == pytest.approx(-0.15, abs=0.01)
+
+
+def test_jerk_ends_overhead_not_when_the_bar_is_back_on_the_shoulders():
+    y = rehearsed_jerk()
+    k = synth.kin(synth.to_track(np.zeros_like(y), y, origin=(400.0, 600.0)))
+    (r,) = segment.jerk_reps(k)
+    assert r.events["jerk_catch"] / FPS < 6.0 and r.events["jerk_end"] / FPS < 7.0
+    assert k.y[r.events["jerk_catch"]] > 0.3 and k.y[r.events["jerk_end"]] > 0.5
+
+
+def test_recovery_ends_standing_not_at_a_pause_in_the_squat():
+    """The bar stops for a moment at the bottom of the catch and again part-way up; neither is the end."""
+    t = np.arange(0, 6.0, 1 / synth.FPS)
+    y = synth._curve([(0, 0), (0.5, 0), (1.0, 0.45), (1.25, 1.0), (1.45, 1.25), (1.7, 1.10), (2.0, 1.10), (2.3, 1.16),
+                      (2.6, 1.16), (3.6, 1.75), (7, 1.75)], t)
+    bar = synth.to_track(np.zeros_like(t), y)
+    (rep,) = segment.pull_reps(synth.kin(bar))
+    e = rep.events
+    assert t[e["catch"]] == pytest.approx(1.75, abs=0.15)
+    assert t[e["recovery_end"]] == pytest.approx(3.6, abs=0.2) and rep.end == e["recovery_end"]
+
+
+def test_recovery_of_a_clean_ends_before_the_jerk_that_follows_at_once():
+    """The dip of a jerk right after standing is not the lifter still standing up."""
+    t = np.arange(0, 7.0, 1 / synth.FPS)
+    y = synth._curve([(0, 0), (0.5, 0), (1.0, 0.40), (1.3, 0.85), (1.45, 0.95), (1.70, 0.80), (1.9, 0.80), (2.8, 1.25),
+                      (3.2, 1.25), (3.5, 1.08), (3.75, 1.45), (3.9, 1.62), (4.1, 1.55), (4.25, 1.55), (4.95, 1.85),
+                      (7.0, 1.85)], t)
+    k = synth.kin(synth.to_track(np.zeros_like(t), y))
+    (rep,) = segment.pull_reps(k, with_jerk=True)
+    e = rep.events
+    assert k.y[e["recovery_end"]] == pytest.approx(1.25, abs=0.03)  # racked on the shoulders, not overhead
+    assert t[e["jerk_dip_bottom"]] == pytest.approx(3.5, abs=0.1) and k.y[e["jerk_end"]] == pytest.approx(1.85, abs=0.03)
+
+
+def test_a_bounce_at_the_bottom_of_a_squat_does_not_lose_the_rep():
+    """The bar dips, comes up a centimetre and settles again before the ascent: still one squat."""
+    t = np.arange(0, 6.0, 1 / synth.FPS)
+    y = synth._curve([(0, 1.2), (1.0, 1.2), (2.0, 0.50), (2.1, 0.515), (2.2, 0.495), (2.3, 0.51), (3.4, 1.2), (6, 1.2)], t)
+    (rep,) = segment.squat_reps(synth.kin(synth.to_track(np.zeros_like(t), y)))
+    assert t[rep.start] == pytest.approx(1.0, abs=0.15) and t[rep.end] == pytest.approx(3.4, abs=0.2)
+    assert t[rep.events["bottom"]] == pytest.approx(2.1, abs=0.2)
+
+
+def test_a_squat_that_comes_up_short_does_not_run_into_the_next_one():
+    """Rep 1 starts from 1.2 m and only gets back to 1.05 before rep 2: it ends there, not after rep 2."""
+    t = np.arange(0, 9.0, 1 / synth.FPS)
+    y = synth._curve([(0, 1.2), (1.0, 1.2), (2.0, 0.5), (3.0, 1.05), (3.3, 1.05), (4.3, 0.5), (5.4, 1.2), (9, 1.2)], t)
+    first, second = segment.squat_reps(synth.kin(synth.to_track(np.zeros_like(t), y)))
+    assert t[first.end] == pytest.approx(3.0, abs=0.2) and first.end <= second.start
+    assert t[second.end] == pytest.approx(5.4, abs=0.2)
+
+
+def test_flicker_part_way_down_a_squat_does_not_cut_it_short():
+    t = np.arange(0, 6.0, 1 / synth.FPS)
+    y = synth._curve([(0, 1.2), (1.0, 1.2), (2.0, 0.5), (3.1, 1.2), (6, 1.2)], t)
+    kin = synth.kin(synth.to_track(np.zeros_like(t), y))
+    mid = int(np.argmin(np.abs(t - 1.7)))
+    kin.vy[mid: mid + 2] = 0.1  # two frames in which the tracker has the bar going up
+    (rep,) = segment.squat_reps(kin)
+    assert t[rep.start] == pytest.approx(1.0, abs=0.15)
+
+
+def test_presses_brought_straight_back_to_the_shoulders_are_each_a_rep():
+    """A set of push presses: up, and down again at once. The bar coming down is not a catch."""
+    one = [(0.35, 1.10), (0.6, 1.5), (0.85, 1.80), (1.05, 1.80), (1.55, 1.25), (2.2, 1.25)]
+    knots = [(0.0, 1.25), (1.0, 1.25)] + [(1.0 + 2.2 * n + dt, h) for n in range(4) for dt, h in one] + [(12.0, 1.25)]
+    t = np.arange(0, 11.0, 1 / synth.FPS)
+    k = synth.kin(synth.to_track(np.zeros_like(t), synth._curve(knots, t)))
+    reps = segment.jerk_reps(k)
+    assert len(reps) == 4
+    for n, r in enumerate(reps):
+        assert t[r.events["jerk_dip_bottom"]] == pytest.approx(1.35 + 2.2 * n, abs=0.1)
+        assert k.y[r.end] - k.y[r.start] == pytest.approx(0.55, abs=0.05)  # ends at the top, not back on the shoulders
+
+
+def test_a_jump_in_the_track_is_not_a_pull():
+    """Plates hidden, the track hops from the bar on the floor to the hands of a lifter standing beside it."""
+    bar, _ = synth.snatch()
+    x, y = synth.metric(bar)
+    hop = np.concatenate([np.zeros(60), np.full(120, 0.85), np.zeros(60)])  # up in one frame, down in one
+    k = synth.kin(synth.to_track(np.concatenate([np.zeros_like(hop), x]), np.concatenate([hop, y])))
+    reps = segment.pull_reps(k)
+    assert len(reps) == 1 and reps[0].start > len(hop)
+    assert k.vy[: len(hop)].max() > segment.MAX_PULL_SPEED

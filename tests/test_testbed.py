@@ -4,10 +4,12 @@ The test bed itself (real footage, pose model) is not run here; see testbed/READ
 """
 
 import importlib.util
+import io
 import json
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 TESTBED = Path(__file__).resolve().parents[1] / "testbed"
@@ -193,7 +195,7 @@ def test_run_end_to_end_on_a_synthetic_clip(run_py, clips, tmp_path, capsys):
     assert squat["plate_visible"] > 0.9 and squat["plate_visible_in_reps"] > 0.9
     assert squat["frames"] > 50 and squat["fps"] == pytest.approx(30.0, abs=0.01)
     assert sorted(p.name for p in Path(squat["out"]).iterdir()) == [
-        "analysis.json", "bar_path.png", "report.md", "run.log", "testbed.json", "tracks.npz"]
+        "analysis.json", "bar_path.png", "keyframes.jpg", "report.md", "run.log", "testbed.json", "tracks.npz"]
     assert "## Rep 1" in (Path(squat["out"]) / "run.log").read_text(encoding="utf-8")
 
     # expected a snatch: the lift is scored on the blind detection, the reps with the clip analysed as a snatch
@@ -228,3 +230,192 @@ def test_run_end_to_end_on_a_synthetic_clip(run_py, clips, tmp_path, capsys):
     assert run_py.main([*argv, "--match", "PXL"]) == 0
     assert [c["name"] for c in json.loads((out / "scorecard.json").read_text(encoding="utf-8"))["clips"]] == ["PXL_2025.mp4"]
     capsys.readouterr()
+
+
+# ------------------------------------------------------------------ comparing reviewers
+
+
+@pytest.fixture(scope="module")
+def compare_py():
+    return load("compare_reviewers")
+
+
+def test_reviewer_score_against_the_truth(compare_py):
+    from .test_review import AGREES, ANALYSIS, OBJECTS
+
+    assert compare_py.score(AGREES, ANALYSIS, {"lift": "clean", "real": [True, True], "missed": 0}) == {
+        "lift": True, "reps": True, "missed": True, "all": True}
+    # the analysis called a jerk a clean, invented rep 1 and missed a lift: OBJECTS says exactly that
+    assert compare_py.score(OBJECTS, ANALYSIS, {"lift": "jerk", "real": [False, True], "missed": 1})["all"]
+    waved = compare_py.score(AGREES, ANALYSIS, {"lift": "jerk", "real": [False, True], "missed": 1})
+    assert waved == {"lift": False, "reps": False, "missed": False, "all": False}
+
+
+def test_compare_reviewers_end_to_end_with_a_fake_api(compare_py, tmp_path, monkeypatch, capsys):
+    from oly_coach import review
+
+    from .test_review import AGREES, ANALYSIS, OBJECTS, answer
+
+    for name in ("good", "bad"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "keyframes.jpg").write_bytes(b"jpeg")
+        (tmp_path / name / "analysis.json").write_text(json.dumps(ANALYSIS), encoding="utf-8")
+    truth = tmp_path / "truth.json"
+    truth.write_text(json.dumps({"good": {"lift": "clean", "real": [True, True], "missed": 0},
+                                 "bad": {"lift": "jerk", "real": [False, True], "missed": 1}}), encoding="utf-8")
+    calls = []
+
+    def post(url, headers, body):
+        model = json.loads(body)["model"]
+        calls.append(model)
+        if model == "broken/model":
+            raise review.ReviewError("OpenRouter answered 404")
+        sharp = model == "sharp/model" and len([c for c in calls if c == model]) == 1  # runs sort: "bad" first
+        return answer(OBJECTS if sharp else AGREES, usage={"prompt_tokens": 100, "completion_tokens": 10, "cost": 0.01})
+
+    monkeypatch.setenv(review.KEY_ENV, "sk-test")
+    argv = [str(tmp_path), "--truth", str(truth), "--models", "sharp/model", "lazy/model", "broken/model"]
+    assert compare_py.main(argv, post=post) == 0
+    table = json.loads((tmp_path / "reviewers" / "summary.json").read_text(encoding="utf-8"))
+    assert table["sharp/model"]["all"] == 1.0 and table["sharp/model"]["caught"] == 1.0
+    assert table["sharp/model"]["false_alarms"] == 0.0 and table["sharp/model"]["cost_usd"] == pytest.approx(0.02)
+    assert table["lazy/model"]["all"] == 0.5 and table["lazy/model"]["caught"] == 0.0
+    assert table["broken/model"]["failed"] == 2 and table["broken/model"]["all"] is None
+    assert "[WRONG]" in capsys.readouterr().out
+
+    assert compare_py.main(argv, post=post) == 0  # answers are kept; only the failures are asked again
+    assert len(calls) == 8
+
+    monkeypatch.delenv(review.KEY_ENV)
+    assert compare_py.main(argv, post=post) == 1
+
+
+# ------------------------------------------------------------------ angles against mocap
+
+
+@pytest.fixture(scope="module")
+def validate_py():
+    return load("validate_body3d")
+
+
+def test_validation_finds_the_offset_between_mocap_and_video(validate_py):
+    t = np.arange(300) / 30.0
+    knee = 130 + 50 * np.cos(2 * np.pi * 0.4 * t)
+    late = validate_py.shifted(knee, 4, len(knee))
+    assert validate_py.best_lag(knee, late) == 4
+    assert validate_py.best_lag(late, knee) == -4
+    back = validate_py.shifted(late, -4, len(knee))
+    assert np.allclose(back[10:-10], knee[10:-10])
+    assert np.isnan(late[:4]).all()
+
+
+def test_validation_errors_ignore_missing_frames_and_need_enough(validate_py):
+    ref = np.linspace(60, 170, 100)
+    est = ref + 3.0
+    est[:20] = np.nan
+    e = validate_py.errors(est, ref)
+    assert e["n"] == 80 and e["mae"] == pytest.approx(3.0) and e["bias"] == pytest.approx(3.0) and e["r"] == pytest.approx(1.0)
+    assert validate_py.errors(est[:40], ref[:40]) is None
+
+
+def test_validation_reads_mocap_joints_as_a_body(validate_py, tmp_path):
+    import zipfile
+
+    from oly_coach import body3d
+
+    from .synth import figure3d
+
+    # the dataset's layout: 26 joints, y up, a fourth column of ones
+    ours = figure3d(knee=120.0, trunk=30.0, shin=20.0, n=40) * np.array([1.0, -1.0, 1.0])
+    raw = np.ones((40, 26, 4))
+    for i, name in enumerate(body3d.NAMES):
+        raw[:, validate_py.MOCAP[name], :3] = ours[:, i]
+    buf = io.BytesIO()
+    np.save(buf, raw)
+    with zipfile.ZipFile(tmp_path / "3d_joints.zip", "w") as z:
+        z.writestr("Ex6/PM_001-30fps.npy", buf.getvalue())
+        z.writestr("Ex6/PM_001-120fps.npy", b"")
+    body = validate_py.truth(tmp_path, "PM_001")
+    assert body.up.tolist() == [0.0, 1.0, 0.0]
+    a = body3d.angles(body, 40, 30.0)
+    assert a["knee"][20] == pytest.approx(120.0, abs=0.5)
+    assert a["torso_lean"][20] == pytest.approx(30.0, abs=0.5)
+    assert a["shin_lean"][20] == pytest.approx(20.0, abs=0.5)
+    with pytest.raises(FileNotFoundError):
+        validate_py.truth(tmp_path, "PM_999")
+
+
+def test_validation_table_pools_by_view(validate_py):
+    def rec(view, mae, n):
+        e = {"n": n, "mae": mae, "bias": -mae, "r": 0.9}
+        return {"video": "v", "camera": "17", "view": view, "reps": 2, "frames": n,
+                "angles": {a: {"2d": e, "3d": e} for a in validate_py.ANGLES},
+                "bottom": {a: {"2d": [4.0, -2.0], "3d": [1.0, float("nan")]} for a in validate_py.ANGLES}}
+
+    results = [rec("front", 10.0, 100), rec("front", 4.0, 300), rec("profile", 2.0, 100)]
+    front = validate_py.pooled(results, "front")["knee"]["3d"]
+    assert front["mae"] == pytest.approx(5.5) and front["bias"] == pytest.approx(-5.5)
+    assert front["bottom_n"] == 2 and front["bottom_mae"] == pytest.approx(1.0)
+    assert validate_py.pooled(results, None)["knee"]["2d"]["bottom_mae"] == pytest.approx(3.0)
+    md = validate_py.to_markdown(results)
+    assert "Seen from the front" in md and "Seen from the profile" in md and "All views" in md
+
+
+# ------------------------------------------------------------------ rep counts against a person's reading
+
+
+def test_check_truth_scores_runs_by_what_was_real_and_what_was_missed(tmp_path, capsys):
+    check = load("check_truth")
+    truth = {"a": {"lift": "snatch", "real": [True, True], "missed": 0},
+             "b": {"lift": "clean_and_jerk", "real": [True, False], "missed": 2, "confident": False},
+             "c": {"lift": "push_press", "real": [], "missed": 5},
+             "d": {"lift": "jerk", "real": [True], "missed": 0}}
+    found = {"a": ("snatch", 2), "b": ("clean_and_jerk", 2), "c": ("jerk", 6)}  # d was never analysed
+    for run, (lift, n) in found.items():
+        (tmp_path / run).mkdir()
+        (tmp_path / run / "analysis.json").write_text(json.dumps({"lift": lift, "reps": [{}] * n}), encoding="utf-8")
+    assert check.expected(truth["b"]) == ("clean_and_jerk", 3)
+    s = check.summary(check.score(tmp_path, truth))
+    assert (s["clips"], s["ran"], s["lift_right"], s["reps_right"], s["lifts"]) == (4, 3, 2, 1, 11)
+    assert s["too_few"] == 1 + 1 and s["too_many"] == 1  # b is one short, d was not found at all; c has one too many
+    assert s["by_lift"]["clean_and_jerk"] == [1, 0, 1, 0]
+
+    (tmp_path / "truth.json").write_text(json.dumps(truth), encoding="utf-8")
+    assert check.main([str(tmp_path), "--truth", str(tmp_path / "truth.json")]) == 0
+    text = capsys.readouterr().out
+    assert "rep count right: 1/4" in text and "lift type right: 2/4" in text
+    assert "  b: clean_and_jerk x2, should be clean_and_jerk x3  (truth unsure)" in text
+    assert "  c: jerk x6, should be push_press x5" in text and "  d: not analysed, should be jerk x1" in text
+    assert "  a:" not in text
+
+
+# ------------------------------------------------------------------ metric scale against gravity and the lifter's height
+
+
+def test_check_scale_reads_gravity_from_a_dropped_bar_and_compares_the_height(tmp_path, capsys):
+    check = load("check_scale")
+    fps, scale = 30.0, 0.002  # metres per pixel
+    t = np.arange(20) / fps
+    fall = 2.0 - 0.5 * 9.81 * t**2  # dropped from 2 m
+    y_m = np.concatenate([np.full(30, 2.0), fall[fall > 0.2], np.full(30, 0.2)])
+    y_px = y_m / scale
+    ok = np.ones(len(y_px), bool)
+    (got,) = check.falls(y_px, ok, fps, scale)
+    assert got == pytest.approx(9.81, rel=0.02)
+    (big,) = check.falls(y_px, ok, fps, scale * 1.1)  # a scale 10% too large reads 1.1 g
+    assert big / 9.81 == pytest.approx(1.1, rel=0.02)
+    assert check.falls(np.full(100, 500.0), np.ones(100, bool), fps, scale) == []  # a bar that never falls
+    assert check.falls(y_px[:40], ok[:40], fps, scale) == []  # too short a fall to fit
+
+    run = tmp_path / "a"
+    run.mkdir()
+    (run / "analysis.json").write_text(json.dumps(
+        {"lift": "snatch", "fps": fps, "m_per_px": scale, "stature_m": 1.53, "stature_source": "plate"}), encoding="utf-8")
+    np.savez(run / "tracks.npz", bar_xy=np.stack([np.zeros(len(y_px)), -y_px], axis=1), bar_conf=np.ones(len(y_px)))
+    row = check.check(run, 1.68)
+    assert row["falls_g"] == pytest.approx([1.0], rel=0.02) and row["stature_ratio"] == pytest.approx(0.9)
+    assert check.check(tmp_path / "missing", 1.68) is None
+    assert check.main([str(tmp_path), "--height-cm", "168", "--clips"]) == 0
+    text = capsys.readouterr().out
+    assert "1 runs" in text and "over 1.70 m in shoes" in text and "height ratio 0.90" in text
+    assert check.main([str(tmp_path / "missing")]) == 1

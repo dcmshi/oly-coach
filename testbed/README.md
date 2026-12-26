@@ -118,3 +118,56 @@ the overlay.
   errors.
 - Pulls, extensions and presses have no analysis yet; give them `"lift": null` and they are only
   checked for not crashing.
+
+## Joint angles against motion capture
+
+`validate_body3d.py` checks the joint angles, both the image-plane ones and the `--body3d` pass,
+against marker motion capture. It uses the squats in REHAB24-6 (Zenodo record 13305826, CC BY-NC
+4.0, about 3.2 GB for the two archives needed), which were filmed by two cameras while a mocap
+system tracked the same people:
+
+```
+uv run python testbed/validate_body3d.py data/validation/rehab24-6 --out runs/validate_body3d --reps 3
+```
+
+The folder must hold `videos.zip`, `3d_joints.zip` and `Segmentation.csv` from the record. It
+needs the 3D environment (`tools/body3d/README.md`). Pose tracks and 3D joints are cached under
+`--out`, so a rerun after changing the angle code only recomputes the table (`validation.md`,
+`validation.json`). `--reps` limits the squats taken per recording and view; all of them is about
+30,000 frames through the 3D model per camera.
+
+The squats are unloaded and the cameras are in the corners of a room, so this says nothing about
+a bar hiding the body or about Olympic lifts.
+
+## Rep counts against what a person saw
+
+`check_truth.py` scores a folder of runs against a truth file written by someone who went through
+the keyframe sheets (the same file `compare_reviewers.py` uses):
+
+```
+uv run python testbed/check_truth.py runs/session --truth testbed/review_truth.json
+```
+
+It prints how many clips have the right lift and the right number of reps, the lifts not found
+and the extra reps by lift type, and one line per clip that is off. The number of lifts in a clip
+is taken as the reps marked real plus the ones marked missed, so the file keeps its value after
+the analysis changes. Rerun it after any change to tracking or segmentation.
+
+## The metric scale against gravity and the lifter's height
+
+Distances and speeds come from the plate's size in the image. `check_scale.py` tests that scale
+against two things it does not depend on:
+
+```
+uv run python testbed/check_scale.py runs/session --height-cm 175
+```
+
+- **Gravity.** A bar let go from overhead falls at 9.81 m/s². The fall is fitted in pixels and
+  converted with the run's scale, so 1.10 g means the bar track reads 10% too large. A bar that is
+  lowered under control reads less than 1 g, so only the largest values count, and they can show
+  a scale that is too large but not prove one that is too small. At 30 frames a second few drops
+  are long enough to fit.
+- **Height.** The lifter's standing height in pixels times the run's scale, over their height in
+  shoes. A ratio below 1 means the plate that set the scale is nearer the camera than the lifter is.
+
+`--clips` adds one line per clip. Rerun it after any change to how the bar's scale is set.

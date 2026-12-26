@@ -1,6 +1,8 @@
 """Per-rep metrics and rule-based feedback.
 
-Bar metrics are compared with published elite values. Pose-based checks use
+Bar metrics are compared with published elite values. Those values are for the
+snatch; a clean gets the same measurements as plain observations, not judged
+against snatch norms. Pose-based checks use
 coaching conventions with generous margins, because markerless joint angles
 differ from marker-based ones by roughly 10-15 degrees in the snatch
 (Thiele et al. 2024). Every finding carries its threshold and where it came from.
@@ -9,6 +11,7 @@ differ from marker-based ones by roughly 10-15 degrees in the snatch
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -17,12 +20,17 @@ from .kinematics import PLATE_DIAMETER_M, BarKinematics, JointAngles, bar_kinema
 from .signal import fill_gaps, smooth
 from .types import BarTrack, Finding, LiftAnalysis, PoseTrack, RepAnalysis
 
+if TYPE_CHECKING:
+    from .body3d import Body3D
+
 CUNANAN = "Cunanan et al. 2020 (elite snatch bar paths)"
 NAGAO = "Nagao et al. 2019 (successful vs unsuccessful snatches)"
 GRABE = "Grabe & Widule 1988 (jerk norms)"
 TILLAAR = "van den Tillaar et al. 2024 (1RM squat sticking region)"
 CONVENTION = "coaching convention, not a published threshold"
 IPF = "IPF depth rule"
+UNJUDGED = "not judged for the clean"
+NO_CLEAN_NORM = "no verified clean-specific norm; snatch values are not applied"
 
 
 @dataclass
@@ -31,6 +39,7 @@ class Result:
     bar: BarKinematics
     angles: JointAngles | None
     stature_m: float | None
+    stature_given: bool = False  # True: stature_m is the height the user passed, not the plate-scale estimate
 
 
 HORIZONTAL = {"bar_away_off_floor", "bar_loop_forward", "caught_forward", "small_loop", "bar_path_drift",
@@ -43,22 +52,29 @@ def analyse(
     pose: PoseTrack | None = None,
     lift: str | None = None,
     height_m: float | None = None,
+    body3d: Body3D | None = None,
 ) -> Result:
     """Full analysis. `height_m` is the lifter's real height; it sets the scale for body
     measurements, which matters when the camera is off to one side and the plate is
-    nearer the lens than the lifter is."""
+    nearer the lens than the lifter is. `body3d` is the optional 3D body pass: where it
+    has joints, leg and trunk angles are read from them instead of from the image."""
     facing = facing_direction(pose) if pose is not None else 1
     k = bar_kinematics(bar, fps, facing=facing)
     angles = joint_angles(pose, fps, facing) if pose is not None else None
+    solid = None
+    if body3d is not None and angles is not None:
+        from . import body3d as body3d_pass
+
+        solid = body3d_pass.angles(body3d, len(angles.knee), fps)
+        angles = body3d_pass.merge(angles, body3d, fps)
     stature = None
-    global _BODY_SCALE
-    _BODY_SCALE = k.m_per_px
+    body_scale = k.m_per_px  # metres per pixel at the lifter's depth
     if pose is not None:
         from .trackers.barbell import stature_px
 
         stature = stature_px(pose) * k.m_per_px
         if height_m:
-            _BODY_SCALE = height_m / stature_px(pose)
+            body_scale = height_m / stature_px(pose)
 
     notes = []
     if lift is None:
@@ -72,10 +88,25 @@ def analyse(
         off = float(np.degrees(np.arccos(k.view_aspect)))
         notes.append(
             f"Camera is about {off:.0f}° off side-on (the plate appears as an ellipse). Vertical bar metrics hold up; "
-            "horizontal bar travel cannot be measured reliably from here, so those checks are left out, and joint "
-            "angles are approximate. Film from directly side-on, at hip height, for the full set of checks."
+            "horizontal bar travel cannot be measured reliably from here, so those checks are left out"
+            + (". " if solid is not None else ", and joint angles are approximate. ")
+            + "Film from directly side-on, at hip height, for the full set of checks."
         )
-    if height_m and stature is not None:
+    if solid is not None and body3d is not None:
+        skew = float(np.nanmean(solid["asymmetry"])) if np.isfinite(solid["asymmetry"]).any() else float("nan")
+        notes.append(
+            f"Knee, hip, ankle, trunk and shin angles inside lifts come from a 3D body model ({body3d.model or 'GEM-X'}), "
+            "so they do not depend on the camera angle; elbow angles are still measured in the image. Against motion "
+            "capture of unloaded squats its knee and hip angles were within about 5°, but it read the trunk about 10° "
+            "more upright than it was at the bottom, so treat trunk findings with care. It has not been checked "
+            "on lifts with a bar, and it takes the camera to be level."
+            + (f" Trunk and shin lean are measured from the lifter's own standing posture (the model put that at "
+               f"{solid['neutral_torso'][0]:+.0f}° and {solid['neutral_shin'][0]:+.0f}° from its vertical)."
+               if solid["neutral_torso"][0] or solid["neutral_shin"][0] else "")
+            + (f" Left and right legs differ by {skew:.0f}° on average here." if np.isfinite(skew) else "")
+        )
+    given = bool(height_m) and stature is not None
+    if given:
         stature = height_m
     elif stature is not None and not 1.45 <= stature <= 2.05:
         notes.append(
@@ -89,16 +120,22 @@ def analyse(
 
     out = LiftAnalysis(lift=lift, fps=fps, m_per_px=k.m_per_px, facing=facing, notes=notes)
     if lift in ("back_squat", "front_squat"):
-        reps = segment.squat_reps(k, pose=pose)
-        out.reps = [_squat(i, r, k, angles, pose, lift) for i, r in enumerate(reps)]
+        reps = _with_a_plate(segment.squat_reps(k, pose=pose), bar, pose, notes)
+        out.reps = [_squat(i, r, k, angles, pose, lift, body_scale) for i, r in enumerate(reps)]
         _squat_set_findings(out)
     elif lift == "jerk":
-        reps = segment.jerk_reps(k, pose)
+        reps = _with_a_plate(segment.jerk_reps(k, pose), bar, pose, notes)
         out.reps = [_finish(i, r, _jerk(r.events, k, stature)) for i, r in enumerate(reps)]
     else:
         reps = segment.pull_reps(k, pose=pose, with_jerk=lift == "clean_and_jerk")
+        if lift == "clean_and_jerk":
+            reps = sorted(reps + segment.further_jerks(k, pose, reps), key=lambda r: r.start)
+        reps = _with_a_plate(reps, bar, pose, notes)
         for i, r in enumerate(reps):
-            m, f = _pull(r.events, k, angles, pose, lift)
+            if "liftoff" not in r.events:  # a second jerk from the shoulders, with no clean before it
+                out.reps.append(_finish(i, r, _jerk(r.events, k, stature)))
+                continue
+            m, f = _pull(r.events, k, angles, pose, lift, body_scale)
             if "jerk_end" in r.events:
                 jm, jf = _jerk(r.events, k, stature)
                 m.update(jm)
@@ -134,10 +171,29 @@ def analyse(
     if oblique:  # horizontal measurements are not trustworthy enough to judge, well or badly
         for r in out.reps:
             r.findings = [f for f in r.findings if f.code not in HORIZONTAL]
-    return Result(out, k, angles, stature)
+    return Result(out, k, angles, stature, given)
 
 
-_BODY_SCALE = 1.0  # metres per pixel at the lifter's depth; set per call by analyse()
+def _with_a_plate(reps: list[segment.Rep], bar: BarTrack, pose: PoseTrack | None, notes: list[str]) -> list[segment.Rep]:
+    """Drop candidate reps that are the lifter walking about, not lifting.
+
+    Where no plate is seen the bar position is only the lifter's hands, and hands also rise and
+    fall when the lifter walks up to the camera or past it. Two signs give that away: no plate in
+    view for the whole movement (which only says anything when the plates were found in the rest
+    of the clip; a clip with hardly any plates is handled as unreliable instead), or the feet far
+    from the platform. A split jerk moves the middle of the feet about 0.15 body heights.
+    """
+    if not reps:
+        return reps
+    seen = bar.conf > 0.5
+    kept = reps if seen.mean() < 0.3 else [r for r in reps if seen[r.start: r.end + 1].mean() >= 0.1]
+    if pose is not None:
+        kept = segment.on_the_platform(kept, pose)
+    if len(kept) < len(reps):
+        n = len(reps) - len(kept)
+        notes.append(f"Ignored {n} movement{'s' if n > 1 else ''} that looked like a lift but had no plate in view "
+                     "or the lifter away from the platform (walking through the frame, most likely).")
+    return kept
 
 
 def _finish(i: int, r: segment.Rep, mf: tuple[dict, list[Finding]]) -> RepAnalysis:
@@ -169,12 +225,18 @@ def trajectory_type(x: np.ndarray, y: np.ndarray) -> int:
     return 1 if np.max(x[i_back: top + 1]) > 0.0 else 2
 
 
-def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack | None, lift: str):
+def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack | None, lift: str,
+          body_scale: float | None = None):
+    """`body_scale` is metres per pixel at the lifter's depth; None means the plate scale."""
     lo, pv, ph, catch, _rec = (ev[n] for n in ("liftoff", "peak_velocity", "peak_height", "catch", "recovery_end"))
     x = k.x - k.x[lo]
     y = k.y - k.y[lo]
     is_snatch = lift == "snatch"
     name = "snatch" if is_snatch else "clean"
+
+    def ref(threshold: str, source: str) -> tuple[str, str]:
+        # the published values are snatch values: a clean is described, not judged against them
+        return (threshold, source) if is_snatch else (UNJUDGED, NO_CLEAN_NORM)
 
     i_back = lo + int(np.argmin(x[lo: pv + 1]))
     i_fwd = i_back + int(np.argmax(x[i_back: ph + 1]))
@@ -184,7 +246,7 @@ def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack |
         "drop_to_catch_m": float(y[ph] - y[catch]),
         # absolute heights: the bar centre starts one plate radius above the platform
         "catch_over_peak_pct": float(100 * (y[catch] + PLATE_DIAMETER_M / 2) / (y[ph] + PLATE_DIAMETER_M / 2)),
-        "rearward_sweep_m": float(-x[i_back]),
+        "rearward_sweep_m": float(0.0 - x[i_back]),
         "forward_excursion_m": float(x[i_fwd] - x[i_back]),
         "loop_to_catch_m": float(x[i_fwd] - x[catch]),
         "net_horizontal_m": float(x[catch]),
@@ -194,22 +256,28 @@ def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack |
     }
     f: list[Finding] = [
         Finding("trajectory_type", "info",
-                f"Bar path is type {int(m['trajectory_type'])}. Elite lifters use all types, so this is descriptive, "
-                "not a fault.", m["trajectory_type"], "", "types 1-3", CUNANAN)
+                f"Bar path is type {int(m['trajectory_type'])}. "
+                + ("Elite lifters use all types, so this is descriptive, not a fault." if is_snatch else
+                   "The types were described for the snatch; for a clean this is descriptive only."),
+                m["trajectory_type"], "", "types 1-3",
+                CUNANAN if is_snatch else f"classification from {CUNANAN}; no clean norm")
     ]
 
     v = m["rearward_sweep_m"]
     if v < 0.02:
-        f.append(Finding("bar_away_off_floor", "fault",
-                         f"The bar did not sweep back toward you in the first pull ({v * 100:+.0f} cm). Keep it close: "
-                         "push through the whole foot and bring the bar in as the knees clear.",
-                         v, "m", "elite 0.06 ± 0.03 m toward the lifter", CUNANAN))
+        f.append(Finding("bar_away_off_floor", "fault" if is_snatch else "info",
+                         f"The bar did not sweep back toward you in the first pull ({v * 100:+.0f} cm)."
+                         + (" Keep it close: push through the whole foot and bring the bar in as the knees clear."
+                            if is_snatch else ""),
+                         v, "m", *ref("elite 0.06 ± 0.03 m toward the lifter", CUNANAN)))
     else:
-        f.append(Finding("bar_sweep", "good", f"Bar swept {v * 100:.0f} cm toward you off the floor.",
-                         v, "m", "elite 0.06 ± 0.03 m", CUNANAN))
+        f.append(Finding("bar_sweep", "good" if is_snatch else "info",
+                         f"Bar swept {v * 100:.0f} cm toward you off the floor.",
+                         v, "m", *ref("elite 0.06 ± 0.03 m", CUNANAN)))
 
+    # the forward-swing and loop limits are elite snatch mean ± SD, so they are snatch checks only
     v = m["forward_excursion_m"]
-    if v > 0.09:
+    if is_snatch and v > 0.09:
         f.append(Finding("bar_loop_forward", "fault" if v > 0.12 else "warn",
                          f"The bar swung {v * 100:.0f} cm forward after the hips met it. Finish the pull upward and "
                          "keep the bar brushing the body instead of bumping it out.",
@@ -217,12 +285,12 @@ def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack |
 
     v = m["net_horizontal_m"]
     if v > 0.02:
-        f.append(Finding("caught_forward", "fault",
+        f.append(Finding("caught_forward", "fault" if is_snatch else "info",
                          f"You received the bar {v * 100:.0f} cm in front of where it started."
                          + (" Missed snatches in elite competition are typically lost forward like this."
                             if is_snatch else ""),
-                         v, "m", "elite catch 0.10-0.12 m behind the start", NAGAO))
-    elif m["loop_to_catch_m"] < 0.05 and v > -0.03:
+                         v, "m", *ref("elite catch 0.10-0.12 m behind the start", NAGAO)))
+    elif is_snatch and m["loop_to_catch_m"] < 0.05 and v > -0.03:
         f.append(Finding("small_loop", "warn",
                          "The bar came back very little between the top of the pull and the catch.",
                          m["loop_to_catch_m"], "m", "elite 0.11 ± 0.05 m", NAGAO))
@@ -237,8 +305,7 @@ def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack |
             f.append(Finding("pull_speed", "good", f"Peak bar speed {v:.2f} m/s.", v, "m/s",
                              "elite 1.8-1.9 ± 0.13 m/s", CUNANAN))
     else:
-        f.append(Finding("pull_speed", "info", f"Peak bar speed {v:.2f} m/s.", v, "m/s",
-                         "no verified clean norm; roughly 1.2-1.6 m/s is typical", "recalled from Garhammer, unverified"))
+        f.append(Finding("pull_speed", "info", f"Peak bar speed {v:.2f} m/s.", v, "m/s", UNJUDGED, NO_CLEAN_NORM))
 
     v = m["drop_to_catch_m"]
     if is_snatch and v > 0.22:
@@ -251,16 +318,17 @@ def _pull(ev: dict, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack |
                          "elite 0.15-0.17 ± 0.04 m", NAGAO))
 
     if ang is not None and pose is not None:
-        f.extend(_pull_body(ev, k, ang, pose, m, name))
+        f.extend(_pull_body(ev, k, ang, pose, m, name, k.m_per_px if body_scale is None else body_scale))
     return m, f
 
 
-def _pull_body(ev: dict, k: BarKinematics, ang: JointAngles, pose: PoseTrack, m: dict, name: str) -> list[Finding]:
+def _pull_body(ev: dict, k: BarKinematics, ang: JointAngles, pose: PoseTrack, m: dict, name: str,
+               body_scale: float) -> list[Finding]:
     lo, pv, catch = ev["liftoff"], ev["peak_velocity"], ev["catch"]
     f = []
     # early arm bend: elbow flexes while the bar is still being accelerated by the legs
     seg = ang.elbow[lo: pv + 1]
-    if np.isfinite(seg).any():
+    if np.isfinite(seg[: max(1, len(seg) // 4)]).any():  # needs the straight arm at the start to compare with
         bend = float(np.nanmax(seg[: max(1, len(seg) // 4)]) - np.nanmin(seg[: max(1, int(0.85 * len(seg)))]))
         m["arm_bend_before_peak_deg"] = bend
         if bend > 30:
@@ -272,7 +340,8 @@ def _pull_body(ev: dict, k: BarKinematics, ang: JointAngles, pose: PoseTrack, m:
     knee_y = fill_gaps(pose.point(f"{s}_knee"))[:, 1]
     rise = k.y - k.y[lo]
     ank_y = fill_gaps(pose.point(f"{s}_ankle"))[:, 1]
-    knee_h = float(np.nanmedian((ank_y[lo: lo + 3] - knee_y[lo: lo + 3]) * _BODY_SCALE))
+    shin = (ank_y[lo: lo + 3] - knee_y[lo: lo + 3]) * body_scale
+    knee_h = float(np.nanmedian(shin)) if np.isfinite(shin).any() else 0.0  # knee never seen: use the 10 cm floor
     past = np.flatnonzero(rise[lo: pv + 1] > max(0.1, knee_h - PLATE_DIAMETER_M / 2 + 0.08))
     if len(past) and np.isfinite(ang.torso_lean[lo]):
         i_knee = lo + int(past[0])
@@ -287,7 +356,7 @@ def _pull_body(ev: dict, k: BarKinematics, ang: JointAngles, pose: PoseTrack, m:
     heel = fill_gaps(pose.point(f"{s}_heel"))[:, 0]
     if np.isfinite(heel[[lo, catch]]).all():
         end = min(len(heel), catch + 5)
-        jump = float((np.nanmedian(heel[catch:end]) - np.nanmedian(heel[max(0, lo - 3): lo + 1])) * _BODY_SCALE * k.facing)
+        jump = float((np.nanmedian(heel[catch:end]) - np.nanmedian(heel[max(0, lo - 3): lo + 1])) * body_scale * k.facing)
         m["foot_displacement_m"] = jump
         if jump > 0.06:
             f.append(Finding("jump_forward", "warn",
@@ -299,7 +368,7 @@ def _pull_body(ev: dict, k: BarKinematics, ang: JointAngles, pose: PoseTrack, m:
     # press-out: elbows still extending after the bar has been received overhead
     if name == "snatch":
         after = ang.elbow[catch: ev["recovery_end"] + 1]
-        if np.isfinite(after).any() and len(after) > 3:
+        if len(after) > 3 and np.isfinite(after[0]):
             press = float(np.nanmax(after) - after[0])
             m["elbow_extension_after_catch_deg"] = press
             if after[0] < 150 and press > 20:
@@ -361,7 +430,9 @@ def _jerk(ev: dict, k: BarKinematics, stature: float | None):
 # --------------------------------------------------------------------------- squat
 
 
-def _squat(i: int, r: segment.Rep, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack | None, lift: str):
+def _squat(i: int, r: segment.Rep, k: BarKinematics, ang: JointAngles | None, pose: PoseTrack | None, lift: str,
+           body_scale: float | None = None):
+    """`body_scale` is metres per pixel at the lifter's depth; None means the plate scale."""
     st, b, end = r.events["descent_start"], r.events["bottom"], r.events["ascent_end"]
     x = k.x - k.x[st]
     asc_v = k.vy[b: end + 1]
@@ -405,11 +476,13 @@ def _squat(i: int, r: segment.Rep, k: BarKinematics, ang: JointAngles | None, po
         s = ang.side
         hip = smooth(fill_gaps(pose.point(f"{s}_hip")), k_fps(k))
         knee = smooth(fill_gaps(pose.point(f"{s}_knee")), k_fps(k))
-        below = float((hip[b, 1] - knee[b, 1]) * _BODY_SCALE)  # image y grows downward
-        m["hip_below_knee_m"] = below
-        m["knee_angle_bottom_deg"] = float(ang.knee[b])
-        m["torso_lean_bottom_deg"] = float(ang.torso_lean[b])
-        m["shin_lean_bottom_deg"] = float(ang.shin_lean[b])
+        scale = k.m_per_px if body_scale is None else body_scale
+        below = float((hip[b, 1] - knee[b, 1]) * scale)  # image y grows downward
+        # a joint hidden at the bottom (often the hip, behind the plates) gives NaN: report nothing for it
+        for name, v in (("hip_below_knee_m", below), ("knee_angle_bottom_deg", ang.knee[b]),
+                        ("torso_lean_bottom_deg", ang.torso_lean[b]), ("shin_lean_bottom_deg", ang.shin_lean[b])):
+            if np.isfinite(v):
+                m[name] = float(v)
         if below < -0.03:
             f.append(Finding("depth_high", "fault",
                              f"Hip joint stayed {-below * 100:.0f} cm above the knee at the bottom: above parallel.",
@@ -418,20 +491,22 @@ def _squat(i: int, r: segment.Rep, k: BarKinematics, ang: JointAngles | None, po
             f.append(Finding("depth_borderline", "info",
                              "Depth is right around parallel; too close to call from keypoints alone.",
                              below, "m", "hip crease below the top of the knee", IPF))
-        else:
+        elif np.isfinite(below):
             f.append(Finding("depth", "good", f"Hip dropped {below * 100:.0f} cm below the knee.", below, "m",
                              "hip crease below the top of the knee", IPF))
 
         # good-morning squat: torso tips further forward on the way up than it was at the bottom
         third = b + max(2, (end - b) // 3)
-        tip = float(np.nanmax(ang.torso_lean[b: third + 1]) - ang.torso_lean[b])
-        m["torso_tip_out_of_hole_deg"] = tip
+        tip = float(np.nanmax(ang.torso_lean[b: third + 1]) - ang.torso_lean[b]) if np.isfinite(ang.torso_lean[b]) else np.nan
+        if np.isfinite(tip):
+            m["torso_tip_out_of_hole_deg"] = tip
         if tip > 10:
             f.append(Finding("hips_shoot_up", "warn",
                              f"Your chest dropped about {tip:.0f}° coming out of the bottom, so the hips rose before "
                              "the bar. Drive the shoulders up with the hips.", tip, "deg", "flagged above 10°", CONVENTION))
         diff = float(ang.torso_lean[b] - ang.shin_lean[b])
-        m["torso_minus_shin_deg"] = diff
+        if np.isfinite(diff):
+            m["torso_minus_shin_deg"] = diff
         limit = 15 if lift == "front_squat" else 25
         if diff > limit:
             f.append(Finding("torso_forward", "info",

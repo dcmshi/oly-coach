@@ -390,12 +390,43 @@ def test_drop_inconsistent_leaves_frames_without_a_grip_alone():
 # ------------------------------------------------------------ fuse_with_hands
 
 
-def two_plates(bar: BarTrack, near=(-90.0, 6.0), far=(80.0, -4.0)):
+R_NEAR, R_FAR = 56.0, 44.0
+R_BAR = 2 / (1 / R_NEAR + 1 / R_FAR)  # the middle of the bar is midway in depth: the harmonic mean, 49.28
+
+
+def plate_path(bar_xy: np.ndarray, r: float, offset) -> np.ndarray:
+    """Where a plate of image radius `r` is while the middle of the bar follows `bar_xy`.
+
+    Under perspective, something nearer the lens than the hands (bigger) travels further across
+    the image than they do, in proportion to its size; `offset` is its place along the bar.
+    """
+    start = bar_xy[0]
+    return start + (bar_xy - start) * (r / R_BAR) + np.asarray(offset, dtype=float)
+
+
+NEAR = (-90.0, 6.0)
+FAR = (90.0 * R_FAR / R_NEAR, -6.0 * R_FAR / R_NEAR)  # the same half-bar the other way, as seen that much further off
+
+
+def two_plates(bar: BarTrack, near=NEAR, far=FAR):
     """Near and far plate tracks either side of the hands, as seen from off side-on."""
     n = len(bar)
-    a = BarTrack(bar.xy_px + near, np.full(n, 56.0), np.full(n, 0.9), np.full(n, 0.7))
-    b = BarTrack(bar.xy_px + far, np.full(n, 44.0), np.full(n, 0.8), np.full(n, 0.6))
+    a = BarTrack(plate_path(bar.xy_px, R_NEAR, near), np.full(n, R_NEAR), np.full(n, 0.9), np.full(n, 0.7))
+    b = BarTrack(plate_path(bar.xy_px, R_FAR, far), np.full(n, R_FAR), np.full(n, 0.8), np.full(n, 0.6))
     return a, b
+
+
+def test_fuse_does_not_step_when_one_plate_takes_over_from_the_other(snatch_bar, snatch_pose):
+    """The near plate moves 27% further in the image than the far one; neither is where the bar is."""
+    a, b = two_plates(snatch_bar)
+    n = len(snatch_bar)
+    turn = np.arange(n) // 7 % 2 == 0  # they take turns being seen, as they do in a blurred pull
+    for track, hidden in ((a, turn), (b, ~turn)):
+        track.xy_px[hidden], track.conf[hidden] = np.nan, 0.0
+    assert np.abs(a.xy_px[~turn] - snatch_bar.xy_px[~turn] - NEAR).max() > 30  # the plate alone is well off
+    fused = fuse_with_hands([a, b], snatch_pose, fps=synth.FPS)
+    assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=1.0)
+    assert np.abs(np.diff(fused.xy_px, axis=0) - np.diff(snatch_bar.xy_px, axis=0)).max() < 1.0
 
 
 def test_fuse_two_plates_puts_the_bar_at_the_hands(snatch_bar, snatch_pose):
@@ -403,7 +434,7 @@ def test_fuse_two_plates_puts_the_bar_at_the_hands(snatch_bar, snatch_pose):
     fused = fuse_with_hands([a, b], snatch_pose, fps=synth.FPS)
     assert len(fused) == len(snatch_bar)
     assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=0.5)  # the wrists are on the bar in this pose
-    assert np.allclose(fused.radius_px, 50.0)  # midway between the plates: the scale at the lifter
+    assert np.allclose(fused.radius_px, R_BAR)  # midway between the plates in depth: the scale at the lifter
     assert np.allclose(fused.aspect, 0.65)
     assert np.allclose(fused.conf, 0.9)  # the better of the two
 
@@ -438,7 +469,29 @@ def test_fuse_single_plate(snatch_bar, snatch_pose):
     a, _ = two_plates(snatch_bar)
     fused = fuse_with_hands([a], snatch_pose, fps=synth.FPS)
     assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=0.5)
-    assert np.allclose(fused.radius_px, 56.0) and np.allclose(fused.aspect, 0.7)
+    # the plate is nearer than the hands and travels 14% further: its size is brought to their depth
+    assert np.allclose(fused.radius_px, R_BAR, rtol=0.01) and np.allclose(fused.aspect, 0.7)
+
+
+def test_fuse_single_plate_seen_side_on_keeps_its_own_size(snatch_bar, snatch_pose):
+    n = len(snatch_bar)
+    a = BarTrack(snatch_bar.xy_px + np.array([0.0, 5.0]), np.full(n, 56.0), np.full(n, 0.9), np.full(n, 1.0))
+    fused = fuse_with_hands([a], snatch_pose, fps=synth.FPS)
+    assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=0.5) and np.allclose(fused.radius_px, 56.0, rtol=0.005)
+
+
+def test_hands_per_plate_needs_travel_and_agreement():
+    t = np.linspace(0, 1, 120)
+    plate = np.column_stack([np.full(120, 300.0), 900 - 500 * t])
+    grip = np.column_stack([np.full(120, 400.0), 880 - 400 * t])
+    assert B._hands_per_plate(plate, grip, 50.0) == pytest.approx(0.8, abs=1e-6)
+    wild = grip.copy()
+    wild[::9, 1] += 200.0  # the wrists are misplaced now and then: left out of the fit
+    assert B._hands_per_plate(plate, wild, 50.0) == pytest.approx(0.8, abs=0.01)
+    assert B._hands_per_plate(plate * [1, 0.2], grip, 50.0) is None  # the bar hardly moved
+    noisy = grip + np.random.default_rng(0).normal(0, 60.0, grip.shape)
+    assert B._hands_per_plate(plate, noisy, 50.0) is None  # hands and plate do not move together
+    assert B._hands_per_plate(plate[:10], grip[:10], 50.0) is None
 
 
 def test_fuse_with_a_plate_that_was_hardly_seen(snatch_bar, snatch_pose):
@@ -520,7 +573,7 @@ def test_bar_tracker_with_a_learned_detector():
 
 def test_bar_tracker_with_pose_and_two_plates(snatch_bar, snatch_pose):
     """Off side-on: a plate each side of the hands. The fused track sits on the bar, between them."""
-    near, far = snatch_bar.xy_px + np.array([-90.0, 6.0]), snatch_bar.xy_px + np.array([80.0, -4.0])
+    near, far = plate_path(snatch_bar.xy_px, R_NEAR, NEAR), plate_path(snatch_bar.xy_px, R_FAR, FAR)
     calls = iter(range(len(snatch_bar)))
 
     def detector(frame):
@@ -534,7 +587,7 @@ def test_bar_tracker_with_pose_and_two_plates(snatch_bar, snatch_pose):
     bar = track_bar((blank for _ in range(len(snatch_bar))), snatch_pose, fps=synth.FPS, detector=detector)
     assert len(bar) == len(snatch_bar)
     assert np.allclose(bar.xy_px, snatch_bar.xy_px, atol=1.0)
-    assert np.allclose(bar.radius_px, 50.0)
+    assert np.allclose(bar.radius_px, R_BAR)
     assert bar.view_aspect() == pytest.approx(0.6, abs=0.01)
     assert (bar.conf > 0.5).all()
 
@@ -649,3 +702,37 @@ def test_single_frame_dropout_is_bridged_from_the_plate_not_the_wrists():
     steps = np.diff(fused.xy_px[:, 1])
     assert np.all(np.abs(steps[5:-5] + 8.0) < 5.0), "the path must keep rising steadily through the dropouts"
     assert fused.conf[20] < 0.5 and fused.conf[41] < 0.5, "bridged frames are still not 'plate seen'"
+
+
+def test_fuse_two_plates_does_not_follow_wrists_that_are_misplaced_overhead(snatch_bar, snatch_pose):
+    """From behind, the wrist keypoints land on the shoulders once the arms are up. The plates know better."""
+    a, b = two_plates(snatch_bar)
+    pose = PoseTrack(snatch_pose.xy_px.copy(), snatch_pose.conf.copy())
+    top = np.arange(len(pose)) > len(pose) - 100  # the last stretch, bar overhead
+    for name in ("l_wrist", "r_wrist"):
+        pose.xy_px[top, KP[name], 1] += 150.0
+    fused = fuse_with_hands([a, b], pose, fps=synth.FPS)
+    assert np.allclose(fused.xy_px, snatch_bar.xy_px, atol=1.0)
+
+
+def test_fuse_two_plates_reads_their_depths_from_how_far_each_travels(snatch_bar, snatch_pose):
+    """The far plate's radius came out a fifth too small. Its travel still says how far off it is."""
+    a, b = two_plates(snatch_bar)
+    b.radius_px[:] = 0.8 * R_FAR
+    fused = fuse_with_hands([a, b], snatch_pose, fps=synth.FPS)
+    assert np.allclose(fused.radius_px, R_BAR, rtol=0.01)  # the near plate's size, at the middle of the bar
+    assert np.allclose(np.diff(fused.xy_px, axis=0), np.diff(snatch_bar.xy_px, axis=0), atol=0.5)
+    still = BarTrack(np.tile(a.xy_px[0], (len(a), 1)), a.radius_px, a.conf, a.aspect)
+    other = BarTrack(np.tile(b.xy_px[0], (len(b), 1)), b.radius_px, b.conf, b.aspect)
+    held = fuse_with_hands([still, other], snatch_pose, fps=synth.FPS)  # nothing moved: the radii are all there is
+    assert np.allclose(held.radius_px, 2 / (1 / R_NEAR + 1 / (0.8 * R_FAR)))
+
+
+def test_fuse_two_tracks_that_are_not_one_bar_goes_by_the_hands(snatch_bar, snatch_pose):
+    """The second "plate" jumps about (it is partly a plate in the rack): the two cannot place the bar between them."""
+    a, b = two_plates(snatch_bar)
+    rng = np.random.default_rng(3)
+    b.xy_px[::3] += rng.normal(0, 120.0, b.xy_px[::3].shape)
+    fused = fuse_with_hands([a, b], snatch_pose, fps=synth.FPS)
+    err = np.linalg.norm(fused.xy_px - snatch_bar.xy_px, axis=1)
+    assert np.median(err) < 15.0  # anchored to the wrists, which are on the bar in this pose

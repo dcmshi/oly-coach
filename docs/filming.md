@@ -10,7 +10,7 @@ taken from the code.
 | Film from directly side-on | Horizontal bar travel and joint angles are measured in the image plane. They are only correct when the image plane is the plane the lift happens in. |
 | Put the camera at about hip height, level | The tracker expects the plate's long axis to be near vertical, and one scale is used for the whole bar path. A level camera at mid-height keeps both assumptions close to true. |
 | Use a tripod or prop the phone. Do not move it | The camera is assumed to be fixed. Bar positions are compared in pixels across the clip, and the background model is a median over the clip. |
-| Keep the whole lift in frame, including the bar overhead | The bar path is clipped otherwise. The snatch/clean decision checks whether the wrists end above the head. |
+| Keep the whole lift in frame, with headroom above the bar overhead | Jerks and snatches can take the bar and plates out of the top of the picture. The bar path is clipped there, and the plate cannot be seen. The snatch/clean decision and the jerk check look at whether the wrists end above the head. |
 | Keep both feet in frame | Ankles, heels and toes are used for standing height, the floor level, which way the lifter faces, and foot displacement. |
 | Keep the head in frame while standing | Standing height in pixels is measured from ankles to the top of the head. |
 | Use full-size 450 mm plates and keep the camera-side plate visible | The plate is the ruler. Its apparent size sets metres per pixel. |
@@ -21,10 +21,10 @@ taken from the code.
 
 ### Side-on
 
-`kinematics.bar_kinematics` turns the plate's pixel track into metres. Vertical travel is pixels times
-scale. Horizontal travel is pixels times scale, divided by the plate's width-to-height ratio to undo
-foreshortening. That correction is a rough one, so the code does not rely on it for judgements (see
-[below](#what-degrades-at-oblique-angles)).
+`kinematics.bar_kinematics` turns the bar's pixel track into metres. Vertical travel is pixels times
+scale. Horizontal travel is pixels times scale, divided by the view aspect (the cosine of the angle
+off side-on, see [below](#what-degrades-at-oblique-angles)) to undo foreshortening. That correction is
+a rough one, so the code does not rely on it for judgements.
 
 `kinematics.joint_angles` computes knee, hip, elbow and ankle angles and torso and shin lean from the 2D
 keypoints of the camera-side limbs. These are angles as projected on the image. Side-on they match the
@@ -42,7 +42,12 @@ only meaningful if the camera did not move.
 - `trackers/barbell.stature_px` measures standing height from the ankles to the head keypoint. It sets
   the expected plate size before any plate has been found.
 - `segment.floor_level` finds the bar height at rest from frames where the hands are at shin level
-  (relative to the ankles) and the bar is still.
+  (less than a quarter of standing height above the ankles) and the bar is still. The bar only counts
+  as on the floor while the hands are down there too.
+- Squat reps are checked against the knees: a dip of the bar only counts if a knee is clearly bent at
+  the bottom.
+- Jerk reps are checked against the hands: at the shoulders when the dip starts, above the nose at the
+  end.
 - `kinematics.facing_direction` decides which way the lifter faces from toe-versus-heel position and
   nose-versus-hip position.
 - The foot displacement metric uses the camera-side heel at lift-off and at the catch.
@@ -57,12 +62,26 @@ diameter is 450 mm. Every distance and speed in the report depends on that numbe
 - With smaller plates (technique plates, change plates only) every distance and speed is overstated.
 - The tracker looks for a plate of roughly the size a 450 mm plate should have given the lifter's pixel
   height. A much smaller plate may not be found at all.
-- If the plate is hidden (behind a rack, a person, or the lifter), the bar position falls back to the
-  midpoint of the wrists. That is less precise. The report says how many frames had a plate, and marks
-  the run `UNRELIABLE` below 30%.
+- If the plate is hidden (behind a rack, a person, or the lifter) for a moment, under about 0.3 s, the
+  bar position is interpolated between the plate positions before and after. In a longer gap it follows
+  the midpoint of the wrists, which is less precise (a few centimetres). The report adds a note when a
+  plate was found in fewer than 70% of the frames inside the lifts, and marks the run `UNRELIABLE`
+  below 30%.
 
 The report has a sanity check: if the plate scale implies a lifter shorter than 1.45 m or taller than
 2.05 m, a `Scale check` note is added.
+
+### Headroom above the bar
+
+In a jerk or a snatch the bar finishes at arm's length overhead, and the plates reach higher still. If
+they leave the top of the picture, no plate can be detected there and the top of the lift is tracked
+from the wrists alone.
+
+`analysis.analyse` checks for this. If, inside a rep, the bar comes within three quarters of a plate
+radius of the top edge of the frame, the report gets the note `The bar reached the top edge of the frame
+during a lift ...`. Lockout and catch height are then not measured reliably. Move the camera back or
+lower it until the plates stay in the picture with the bar overhead. Check with the tallest position of
+the lift, not the start.
 
 ### Start and end of the clip
 
@@ -72,16 +91,23 @@ Rep detection looks for the bar at rest:
   recording before the lifter pulls, and keep recording until they stand still with the bar.
 - Squat: a rep runs from where the descent begins to where the ascent ends, so the lifter should stand
   still briefly before and after.
-- Jerk from the rack: the bar must start at the shoulders and end overhead and still.
+- Jerk from the rack: the bar must start at the shoulders and end overhead and still. The whole clip is
+  scanned, so walking the bar out of the rack first is fine.
 
 ## What degrades at oblique angles
 
-The code estimates the camera angle from the plate. A plate seen from the side is a circle. Seen from an
-angle it is an ellipse whose long axis is still the full diameter. The ratio of short to long axis is
-the cosine of the angle away from side-on.
+The code estimates the camera angle in two ways and takes whichever says the view is more oblique:
 
-When that ratio is below 0.85 (about 32° or more off side-on), the report adds a `Camera is about N° off
-side-on` note and the following changes apply.
+- From the shape of the plate. A plate seen from the side is a circle. Seen from an angle it is an
+  ellipse whose long axis is still the full diameter. The ratio of short to long axis is the cosine of
+  the angle away from side-on.
+- From the two plates, when both are tracked. Side-on, the far plate is hidden behind the near one. Off
+  side-on they appear side by side, and the distance between them is the distance between the plates
+  on the bar (taken as 1.36 m, `PLATE_SEPARATION_M`) times the sine of the angle. This is sturdier than
+  the shape of a single plate.
+
+When the resulting cosine (the view aspect) is below 0.85, about 32° or more off side-on, the report
+adds a `Camera is about N° off side-on` note and the following changes apply.
 
 ### Horizontal bar checks are withheld
 

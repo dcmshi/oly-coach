@@ -94,6 +94,10 @@ def features(pose: PoseTrack, fps: float) -> np.ndarray | None:
         v = x[mask & np.isfinite(x)]
         return float(np.median(v)) if len(v) else default
 
+    def span(x: np.ndarray) -> float:
+        x = x[np.isfinite(x)]
+        return float(x.max() - x.min()) if len(x) else 0.0
+
     # journeys between zones: collapse the zone sequence, dropping brief visits
     seq: list[tuple[int, int]] = []  # (zone, frames)
     for z in zone[known]:
@@ -148,7 +152,7 @@ def features(pose: PoseTrack, fps: float) -> np.ndarray | None:
     out = (
         pct(hand) + pct(hips) + pct(knee)
         + [frac(zone == 0), frac(zone == 1), frac(zone == 2), frac(zone == 3),
-           float(np.nanmax(hand) - np.nanmin(hand)), float(np.nanmax(hips) - np.nanmin(hips)),
+           span(hand), span(hips),
            float(floor_to_overhead), float(floor_to_rack), float(rack_to_overhead), float(rack_dips), float(rises),
            float(np.percentile(v, 95)) if len(v) else 0.0, 0.0 if not np.isfinite(corr) else corr,
            float(np.nanmin(hips[zone == 2])) if (zone == 2).any() and np.isfinite(hips[zone == 2]).any() else 0.5,
@@ -164,9 +168,13 @@ class LiftClassifier:
     """Multinomial logistic regression on standardised features, stored as an .npz."""
 
     def __init__(self, path: str | Path):
-        z = np.load(path, allow_pickle=False)
-        self.classes = [str(c) for c in z["classes"]]
-        self.mean, self.scale, self.coef, self.intercept = z["mean"], z["scale"], z["coef"], z["intercept"]
+        with np.load(path, allow_pickle=False) as z:
+            self.classes = [str(c) for c in z["classes"]]
+            self.mean, self.scale, self.coef, self.intercept = z["mean"], z["scale"], z["coef"], z["intercept"]
+            names = [str(f) for f in z["features"]] if "features" in z else FEATURE_NAMES
+        # a model trained on a different feature list would be applied to the wrong columns
+        if names != FEATURE_NAMES or self.coef.shape != (len(self.classes), len(FEATURE_NAMES)):
+            raise ValueError(f"{path} was trained with different features; retrain it")
 
     def predict(self, pose: PoseTrack, fps: float) -> tuple[str, float] | None:
         """(class name, probability), or None when the pose is too sparse to say."""

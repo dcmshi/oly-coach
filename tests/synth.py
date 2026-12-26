@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 from scipy.interpolate import PchipInterpolator
 
+from oly_coach.body3d import NAMES as BODY3D_NAMES
 from oly_coach.types import KEYPOINTS, KP, BarTrack, PoseTrack
 
 FPS = 60.0
@@ -379,3 +380,32 @@ def kin(bar: BarTrack, pose: PoseTrack | None = None):
     from oly_coach.kinematics import bar_kinematics, facing_direction
 
     return bar_kinematics(bar, FPS, facing=facing_direction(pose) if pose is not None else 1)
+
+
+# ------------------------------------------------------------------------------ 3D body
+
+
+def figure3d(knee: float = 180.0, trunk: float = 0.0, shin: float = 0.0, yaw: float = 0.0, n: int = 60) -> np.ndarray:
+    """(n, 15, 3) joints of a symmetric lifter with the given knee angle, trunk lean and shin lean (degrees).
+
+    Built facing +x in a frame with y up, then turned `yaw` degrees about the vertical and put
+    in camera coordinates (y down), 4 m in front of the lens. Angles must not depend on `yaw`.
+    """
+    def lean(deg: float, length: float) -> np.ndarray:  # a segment tilted forward from vertical
+        return length * np.array([np.sin(np.radians(deg)), np.cos(np.radians(deg)), 0.0])
+
+    pts = {}
+    for s, z in (("l", -0.15), ("r", 0.15)):
+        ankle = np.array([0.0, 0.08, z])
+        knee_p = ankle + lean(shin, 0.42)
+        hip = knee_p + lean(shin - (180.0 - knee), 0.45)  # the thigh leans back by what the knee is bent
+        shoulder = hip + lean(trunk, 0.50)
+        pts |= {f"{s}_ankle": ankle, f"{s}_toe": ankle + np.array([0.18, -0.06, 0.0]), f"{s}_knee": knee_p,
+                f"{s}_hip": hip, f"{s}_shoulder": shoulder, f"{s}_elbow": shoulder + np.array([0.0, -0.28, 0.0]),
+                f"{s}_wrist": shoulder + np.array([0.1, -0.5, 0.0])}
+    pts["head"] = (pts["l_shoulder"] + pts["r_shoulder"]) / 2 + lean(trunk, 0.25)
+    c, s_ = np.cos(np.radians(yaw)), np.sin(np.radians(yaw))
+    turn = np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])
+    world = np.array([turn @ pts[name] for name in BODY3D_NAMES])
+    cam = world * np.array([1.0, -1.0, 1.0]) + np.array([0.0, 1.0, 4.0])
+    return np.repeat(cam[None], n, axis=0)

@@ -6,12 +6,19 @@ from typing import ClassVar
 import numpy as np
 import pytest
 
-from oly_coach import cli, video
+from oly_coach import cli, liftclass, video
 from oly_coach.types import LIFTS
 
 from . import synth
+from .test_liftclass import write_model
 
 FPS = synth.FPS
+
+
+@pytest.fixture(autouse=True)
+def no_lift_model(monkeypatch):
+    """A lift classifier trained on this machine must not decide what these tests see."""
+    monkeypatch.setattr(liftclass, "find_model", lambda: None)
 
 
 # ------------------------------------------------------------ argument parsing
@@ -46,17 +53,17 @@ def test_analyze_defaults(parsed):
     assert a.video == "clip.mp4" and a.cmd == "analyze"
     assert a.lift is None and a.height_cm is None and a.out is None
     assert a.device == "auto" and a.pose_model == "balanced"
-    assert not (a.no_pose or a.no_video or a.retrack or a.classical or a.cloud or a.show or a.quiet)
+    assert not (a.no_pose or a.no_video or a.retrack or a.classical or a.cloud or a.show or a.quiet or a.no_classifier)
     assert a.cloud_every == 2
 
 
 def test_analyze_all_options(parsed):
     a = parsed("analyze", "my clip.mp4", "--lift", "front_squat", "--height-cm", "172.5", "--out", "o", "--device", "cpu",
                "--pose-model", "lightweight", "--no-pose", "--no-video", "--retrack", "--classical", "--cloud",
-               "--cloud-every", "5", "--show")
+               "--cloud-every", "5", "--show", "--no-classifier")
     assert (a.video, a.lift, a.height_cm, a.out, a.device, a.pose_model) == (
         "my clip.mp4", "front_squat", 172.5, "o", "cpu", "lightweight")
-    assert a.no_pose and a.no_video and a.retrack and a.classical and a.cloud and a.show
+    assert a.no_pose and a.no_video and a.retrack and a.classical and a.cloud and a.show and a.no_classifier
     assert a.cloud_every == 5
 
 
@@ -70,14 +77,14 @@ def test_batch_defaults(parsed):
     assert b.folder == "some/folder" and b.cmd == "batch"
     assert b.out is None and b.match is None and b.limit is None and b.height_cm is None
     assert b.device == "auto" and b.pose_model == "balanced"
-    assert not (b.no_video or b.retrack)
+    assert not (b.no_video or b.retrack or b.no_classifier)
 
 
 def test_batch_all_options(parsed):
     b = parsed("batch", "f", "--out", "o", "--match", "snatch", "--limit", "3", "--height-cm", "180", "--device", "cuda",
-               "--pose-model", "performance", "--no-video", "--retrack")
+               "--pose-model", "performance", "--no-video", "--retrack", "--no-classifier")
     assert (b.out, b.match, b.limit, b.height_cm, b.device, b.pose_model) == ("o", "snatch", 3, 180.0, "cuda", "performance")
-    assert b.no_video and b.retrack
+    assert b.no_video and b.retrack and b.no_classifier
 
 
 @pytest.mark.parametrize(
@@ -126,6 +133,8 @@ def test_progress_reporter(capsys):
 
 # ------------------------------------------------------- analyze, end to end
 
+BAR_ONLY = ("--no-pose", "--classical")  # how the shared run below was tracked; anything else retracks
+
 
 @pytest.fixture(scope="module")
 def run(squat_clip, tmp_path_factory):
@@ -140,7 +149,7 @@ def run(squat_clip, tmp_path_factory):
 def test_analyze_writes_every_output(run):
     _, _, out = run
     assert sorted(p.name for p in out.iterdir()) == [
-        "analysis.json", "bar_path.png", "overlay.mp4", "report.md", "tracks.npz"]
+        "analysis.json", "bar_path.png", "keyframes.jpg", "overlay.mp4", "report.md", "tracks.npz"]
     assert all(p.stat().st_size > 0 for p in out.iterdir())
 
 
@@ -171,7 +180,11 @@ def test_report_md_matches_the_json(run):
 def test_cached_tracks_follow_the_plate(run):
     _, centres, out = run
     z = np.load(out / "tracks.npz")
-    assert set(z.files) == {"bar_xy", "bar_r", "bar_conf", "bar_aspect"}  # bar only: no pose arrays
+    # the bar, and the one plate track it was made from; no pose arrays
+    assert set(z.files) == {"bar_xy", "bar_r", "bar_conf", "bar_aspect", "settings",
+                            "plate0_xy", "plate0_r", "plate0_conf", "plate0_aspect"}
+    assert np.array_equal(z["plate0_xy"], z["bar_xy"], equal_nan=True)  # without a pose there is nothing to fuse
+    assert json.loads(str(z["settings"])) == {"pose": "none", "bar": "classical"}
     assert z["bar_xy"].shape == (len(centres), 2)
     seen = z["bar_conf"] > 0.5
     assert seen.mean() > 0.9
@@ -191,8 +204,8 @@ def test_second_run_uses_the_cache_and_retrack_ignores_it(run, capsys, monkeypat
     from oly_coach.trackers import barbell
 
     calls = []
-    real = barbell.track_bar
-    monkeypatch.setattr(barbell, "track_bar", lambda *a, **k: calls.append(1) or real(*a, **k))
+    real = barbell.track_plates
+    monkeypatch.setattr(barbell, "track_plates", lambda *a, **k: calls.append(1) or real(*a, **k))
 
     before = (out / "tracks.npz").read_bytes()
     assert cli.main(["analyze", str(path), "--no-pose", "--classical", "--no-video", "--out", str(out)]) == 0
@@ -210,6 +223,7 @@ def test_analyze_prints_the_report_and_the_files(run, capsys):
     cli.main(["analyze", str(path), "--no-pose", "--classical", "--no-video", "--out", str(out)])
     text = capsys.readouterr().out
     assert f"{path.name}: 360x400, 30.0 fps" in text
+    assert "lift: back squat (auto-detected)\n" in text
     assert "## Rep 1" in text and "wrote:" in text
     for name in ("report.md", "analysis.json", "bar_path.png"):
         assert str(out / name) in text
@@ -219,7 +233,35 @@ def test_analyze_prints_the_report_and_the_files(run, capsys):
 def test_no_video_skips_the_overlay(squat_clip, tmp_path):
     out = tmp_path / "out"
     assert cli.main(["analyze", str(squat_clip[0]), "--no-pose", "--classical", "--no-video", "--out", str(out)]) == 0
-    assert sorted(p.name for p in out.iterdir()) == ["analysis.json", "bar_path.png", "report.md", "tracks.npz"]
+    assert sorted(p.name for p in out.iterdir()) == ["analysis.json", "bar_path.png", "keyframes.jpg", "report.md", "tracks.npz"]
+
+
+def test_review_flag_sends_the_sheet_and_never_fails_the_analysis(squat_clip, tmp_path, monkeypatch, capsys):
+    from oly_coach import review
+
+    from .test_review import AGREES, Fake, answer
+
+    fake = Fake(answer(AGREES | {"reps": AGREES["reps"][:1]}))
+    monkeypatch.setattr(review, "_http", fake)
+    monkeypatch.setenv(review.KEY_ENV, "sk-test")
+    out = tmp_path / "out"
+    args = ["analyze", str(squat_clip[0]), "--no-pose", "--classical", "--no-video", "--out", str(out)]
+    assert cli.main([*args, "--review", "--review-model", "pick/me"]) == 0
+    assert fake.calls[0][2]["model"] == "pick/me" and (out / "review.md").exists()
+    text = capsys.readouterr().out
+    assert "review: agrees with the analysis" in text and "review.md" in text
+
+    monkeypatch.delenv(review.KEY_ENV)  # no key: the analysis still finishes
+    assert cli.main([*args, "--review"]) == 0 and len(fake.calls) == 1
+    assert "review skipped: set OPENROUTER_API_KEY" in capsys.readouterr().out
+    assert cli.main(args) == 0 and len(fake.calls) == 1  # and nothing is sent unless asked
+
+
+def test_no_keyframes_skips_the_contact_sheet(squat_clip, tmp_path):
+    out = tmp_path / "out"
+    args = ["analyze", str(squat_clip[0]), "--no-pose", "--classical", "--no-video", "--no-keyframes", "--out", str(out)]
+    assert cli.main(args) == 0
+    assert not (out / "keyframes.jpg").exists()
 
 
 def test_default_output_folder_is_runs_slash_clip_name(run, tmp_path, monkeypatch):
@@ -228,7 +270,7 @@ def test_default_output_folder_is_runs_slash_clip_name(run, tmp_path, monkeypatc
     default = tmp_path / "runs" / path.stem
     default.mkdir(parents=True)
     shutil.copy(out / "tracks.npz", default / "tracks.npz")  # reuse the tracks: this test is about the path
-    assert cli.main(["analyze", str(path), "--no-pose", "--no-video"]) == 0
+    assert cli.main(["analyze", str(path), "--no-pose", "--classical", "--no-video"]) == 0
     assert (default / "analysis.json").exists() and (default / "report.md").exists()
 
 
@@ -237,7 +279,7 @@ def test_lift_option_overrides_detection(run, tmp_path):
     target = tmp_path / "out"
     target.mkdir()
     shutil.copy(out / "tracks.npz", target / "tracks.npz")
-    assert cli.main(["analyze", str(path), "--no-video", "--lift", "front_squat", "--out", str(target)]) == 0
+    assert cli.main(["analyze", str(path), *BAR_ONLY, "--no-video", "--lift", "front_squat", "--out", str(target)]) == 0
     d = json.loads((target / "analysis.json").read_text(encoding="utf-8"))
     assert d["lift"] == "front_squat" and len(d["reps"]) == 1
     assert not any(n.startswith("Detected lift") for n in d["notes"])
@@ -258,7 +300,7 @@ def test_file_name_sets_the_lift_and_is_noted(run, tmp_path, name, lift, note):
     target = tmp_path / "out"
     target.mkdir()
     shutil.copy(out / "tracks.npz", target / "tracks.npz")
-    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(target)]) == 0
+    assert cli.main(["analyze", str(clip), *BAR_ONLY, "--no-video", "--out", str(target)]) == 0
     d = json.loads((target / "analysis.json").read_text(encoding="utf-8"))
     assert d["lift"] == lift and d["notes"][0] == note
     assert not any(n.startswith("Detected lift") for n in d["notes"])
@@ -272,7 +314,7 @@ def test_unsupported_exercise_in_the_file_name_is_guessed_and_says_so(run, tmp_p
     target = tmp_path / "out"
     target.mkdir()
     shutil.copy(out / "tracks.npz", target / "tracks.npz")
-    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(target)]) == 0
+    assert cli.main(["analyze", str(clip), *BAR_ONLY, "--no-video", "--out", str(target)]) == 0
     d = json.loads((target / "analysis.json").read_text(encoding="utf-8"))
     assert "no dedicated analysis for this exercise yet" in d["notes"][0]
     assert any(n.startswith("Detected lift: back squat") for n in d["notes"])
@@ -435,6 +477,7 @@ def test_batch_passes_options_through(session, capsys):
     capsys.readouterr()
     (a,) = calls
     assert (a.height_cm, a.device, a.pose_model, a.no_video) == (175.0, "cpu", "lightweight", False)
+    assert not a.no_classifier and a.skip_unsupported
     assert a.out == str(out / "back squat set 1 @ 100kg")
     assert (out / "back squat set 1 @ 100kg" / "overlay.mp4").exists()
 
@@ -539,8 +582,443 @@ def test_cloud_option_calls_the_scene_builder(run, tmp_path, monkeypatch, capsys
         return out_path
 
     monkeypatch.setattr(scene3d, "log_scene", fake_log_scene)
-    argv = ["analyze", str(path), "--no-video", "--cloud", "--cloud-every", "4", "--device", "cpu", "--out", str(target)]
+    argv = ["analyze", str(path), *BAR_ONLY, "--no-video", "--cloud", "--cloud-every", "4", "--device", "cpu",
+            "--out", str(target)]
     assert cli.main(argv) == 0
     assert seen == {"src": path, "out_path": target / "scene.rrd", "lift": "back_squat", "n": video.probe(path).n_frames,
                     "pose": None, "every": 4, "device": "cpu", "spawn": False}
     assert str(target / "scene.rrd") in capsys.readouterr().out
+
+
+# ------------------------------------------------ cached tracks and the settings they were made with
+
+
+def resave(cache, **changes):
+    """Rewrite a tracks.npz with some arrays replaced, or dropped (None)."""
+    with np.load(cache) as z:
+        arrays = {name: z[name] for name in z.files} | changes
+    np.savez_compressed(cache, **{name: a for name, a in arrays.items() if a is not None})
+
+
+@pytest.fixture
+def bar_only_copy(run, tmp_path):
+    """The clip and a fresh output folder holding a copy of the shared run's tracks."""
+    path, _, out = run
+    target = tmp_path / "out"
+    target.mkdir()
+    shutil.copy(out / "tracks.npz", target / "tracks.npz")
+    return path, target
+
+
+@pytest.fixture
+def bar_tracker_calls(monkeypatch):
+    from oly_coach.trackers import barbell
+
+    calls = []
+    real = barbell.track_plates
+    monkeypatch.setattr(barbell, "track_plates", lambda *a, **k: calls.append(1) or real(*a, **k))
+    return calls
+
+
+def args_for(**kw) -> argparse.Namespace:
+    return argparse.Namespace(**({"no_pose": False, "pose_model": "balanced", "classical": False} | kw))
+
+
+@pytest.mark.parametrize(
+    "kw, model, expected",
+    [
+        ({}, None, {"pose": "balanced", "bar": "classical"}),
+        ({"pose_model": "performance"}, "somewhere/plates.onnx", {"pose": "performance", "bar": "plate detector plates.onnx"}),
+        ({"classical": True}, "somewhere/plates.onnx", {"pose": "balanced", "bar": "classical"}),
+        ({"no_pose": True, "pose_model": "lightweight"}, None, {"pose": "none", "bar": "classical"}),
+    ],
+)
+def test_track_settings(monkeypatch, kw, model, expected):
+    from pathlib import Path
+
+    from oly_coach.trackers import plates
+
+    monkeypatch.setattr(plates, "find_model", lambda: Path(model) if model else None)
+    settings, found = cli._track_settings(args_for(**kw))
+    assert settings == expected
+    assert found == (Path(model) if model and not kw.get("classical") else None)
+
+
+def test_track_settings_do_not_depend_on_the_device(monkeypatch):
+    from oly_coach.trackers import plates
+
+    monkeypatch.setattr(plates, "find_model", lambda: None)
+    assert cli._track_settings(args_for(device="cpu")) == cli._track_settings(args_for(device="directml"))
+
+
+@pytest.mark.parametrize(
+    "stored, has_pose, want, reason",
+    [
+        ({"pose": "balanced", "bar": "classical"}, True, {"pose": "balanced", "bar": "classical"}, ""),
+        ({"pose": "balanced", "bar": "classical"}, True, {"pose": "performance", "bar": "classical"},
+         "pose was balanced, now performance"),
+        ({"pose": "balanced", "bar": "classical"}, True, {"pose": "none", "bar": "classical"}, "pose was balanced, now none"),
+        ({"pose": "none", "bar": "classical"}, False, {"pose": "none", "bar": "plate detector plates.onnx"},
+         "bar was classical, now plate detector plates.onnx"),
+        ({"pose": "none", "bar": "plate detector plates.onnx"}, False, {"pose": "lightweight", "bar": "classical"},
+         "pose was none, now lightweight, bar was plate detector plates.onnx, now classical"),
+        # caches from before settings were stored: only the presence of pose can be checked
+        (None, True, {"pose": "performance", "bar": "classical"}, ""),
+        (None, False, {"pose": "none", "bar": "plate detector plates.onnx"}, ""),
+        (None, False, {"pose": "balanced", "bar": "classical"}, "pose was none, now balanced"),
+        (None, True, {"pose": "none", "bar": "classical"}, "pose was tracked, now none"),
+    ],
+)
+def test_cache_mismatch(stored, has_pose, want, reason):
+    z = {"bar_xy": np.zeros((3, 2))}
+    if stored is not None:
+        z["settings"] = np.array(json.dumps(stored))
+    if has_pose:
+        z["pose_xy"] = np.zeros((3, 26, 2))
+    assert cli._cache_mismatch(z, want) == reason
+
+
+def test_cache_from_other_settings_is_retracked(bar_only_copy, bar_tracker_calls, capsys):
+    path, target = bar_only_copy
+    resave(target / "tracks.npz", settings=np.array(json.dumps({"pose": "none", "bar": "plate detector plates.onnx"})))
+    assert cli.main(["analyze", str(path), *BAR_ONLY, "--no-video", "--out", str(target)]) == 0
+    text = capsys.readouterr().out
+    assert "cached tracks do not match this run (bar was plate detector plates.onnx, now classical); retracking\n" in text
+    assert "using cached tracks" not in text and bar_tracker_calls == [1]
+    z = np.load(target / "tracks.npz")
+    assert json.loads(str(z["settings"])) == {"pose": "none", "bar": "classical"}
+
+    # the new cache matches, so the next run uses it
+    assert cli.main(["analyze", str(path), *BAR_ONLY, "--no-video", "--out", str(target)]) == 0
+    assert "using cached tracks" in capsys.readouterr().out and bar_tracker_calls == [1]
+
+
+def test_device_does_not_invalidate_the_cache(bar_only_copy, bar_tracker_calls, capsys):
+    path, target = bar_only_copy
+    assert cli.main(["analyze", str(path), *BAR_ONLY, "--no-video", "--device", "cpu", "--out", str(target)]) == 0
+    assert "using cached tracks" in capsys.readouterr().out and bar_tracker_calls == []
+
+
+def test_cache_without_settings_is_used_as_it_is(bar_only_copy, bar_tracker_calls, capsys):
+    path, target = bar_only_copy
+    resave(target / "tracks.npz", settings=None)
+    before = (target / "tracks.npz").read_bytes()
+    assert cli.main(["analyze", str(path), *BAR_ONLY, "--no-video", "--out", str(target)]) == 0
+    assert "using cached tracks" in capsys.readouterr().out and bar_tracker_calls == []
+    assert (target / "tracks.npz").read_bytes() == before
+
+
+def test_asking_for_pose_retracks_a_bar_only_cache(bar_only_copy, squat_clip, monkeypatch, capsys):
+    from oly_coach.trackers import pose as pose_module
+    from oly_coach.types import BarTrack
+
+    path, target = bar_only_copy
+    centres = squat_clip[1]
+    truth = BarTrack(centres.copy(), np.full(len(centres), 40.0), np.ones(len(centres)))
+    ScriptedPose.track = synth.pose_for_rack(truth, rack="back", body_scale=0.8)
+    ScriptedPose.made = []
+    monkeypatch.setattr(pose_module, "PoseEstimator", ScriptedPose)
+    assert cli.main(["analyze", str(path), "--classical", "--no-video", "--out", str(target)]) == 0
+    text = capsys.readouterr().out
+    assert "cached tracks do not match this run (pose was none, now balanced); retracking\n" in text
+    assert len(ScriptedPose.made) == 1
+    z = np.load(target / "tracks.npz")
+    assert "pose_xy" in z.files and json.loads(str(z["settings"])) == {"pose": "balanced", "bar": "classical"}
+    d = json.loads((target / "analysis.json").read_text(encoding="utf-8"))
+    assert not any(n.startswith("No pose available") for n in d["notes"])
+
+
+# ------------------------------------------------------- the learned lift classifier
+
+
+def blank_clip(path, n: int):
+    grey = np.full((480, 240, 3), 90, np.uint8)
+    with video.Writer(path, FPS, (240, 480)) as w:
+        for _ in range(n):
+            w.write(grey)
+    return path
+
+
+def snatch_tracks(out, with_pose: bool = True):
+    """Write a tracks.npz for a synthetic snatch into `out`, as an earlier run would have left it."""
+    x, y = synth.metric(synth.snatch()[0])
+    bar = synth.to_track(x, y, origin=(140.0, 430.0))
+    arrays = {"bar_xy": bar.xy_px, "bar_r": bar.radius_px, "bar_conf": bar.conf}
+    if with_pose:
+        pose = synth.pose_for_pull(bar)
+        arrays |= {"pose_xy": pose.xy_px, "pose_conf": pose.conf}
+    out.mkdir(parents=True)
+    np.savez_compressed(out / "tracks.npz", **arrays)
+    return len(bar)
+
+
+@pytest.fixture
+def camera_clip(tmp_path):
+    """Like `cached_snatch`, but the file name says nothing about the lift."""
+    out = tmp_path / "out"
+    return blank_clip(tmp_path / "PXL_20251017.mp4", snatch_tracks(out)), out
+
+
+@pytest.fixture
+def model(tmp_path, monkeypatch):
+    """Install a classifier that calls every clip `favour` with probability `prob`."""
+
+    def install(favour: str, prob: float):
+        path = write_model(tmp_path / "lift_classifier.npz", favour, prob)
+        monkeypatch.setattr(liftclass, "find_model", lambda: path)
+        return path
+
+    return install
+
+
+def analysed(out) -> dict:
+    return json.loads((out / "analysis.json").read_text(encoding="utf-8"))
+
+
+def detected(d: dict) -> bool:
+    return any(n.startswith("Detected lift") for n in d["notes"])
+
+
+def test_threshold_is_a_sensible_probability():
+    assert 0.5 <= cli.CLASSIFIER_MIN_PROB <= 0.75
+
+
+def test_classifier_sets_the_lift_when_the_name_says_nothing(camera_clip, model, capsys):
+    clip, out = camera_clip
+    model("clean", 0.91)  # the rules would call these tracks a snatch
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "clean" and not detected(d)
+    assert d["notes"][0] == "Lift type from the pose classifier: clean (0.91)."
+    assert "lift: clean (classifier, 0.91)\n" in capsys.readouterr().out
+    md = (out / "report.md").read_text(encoding="utf-8")
+    assert "**Lift:** clean" in md and "> Lift type from the pose classifier: clean (0.91)." in md
+
+
+def test_without_a_model_nothing_changes(camera_clip, capsys):
+    clip, out = camera_clip
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "snatch" and d["notes"][0].startswith("Detected lift: snatch")
+    text = capsys.readouterr()
+    assert "classifier" not in text.out + text.err + json.dumps(d)
+    assert "lift: snatch (auto-detected)\n" in text.out
+
+
+def test_unsure_classifier_leaves_it_to_the_rules(camera_clip, model, capsys):
+    clip, out = camera_clip
+    model("clean", cli.CLASSIFIER_MIN_PROB - 0.05)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "snatch" and detected(d)
+    assert not any("classifier" in n for n in d["notes"])
+    assert "lift: snatch (auto-detected; classifier unsure: clean 0.55)\n" in capsys.readouterr().out
+
+
+def test_confident_classifier_whose_lift_is_not_in_the_bar_path_gives_way_to_the_rules(camera_clip, model, capsys):
+    clip, out = camera_clip
+    model("jerk", 0.97)  # the bar comes off the floor: there is no jerk from the rack here
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "snatch" and len(d["reps"]) == 1 and detected(d)
+    assert d["notes"][0].startswith("The pose classifier read this as a jerk (0.97), but no such lift was found")
+    assert "lift: snatch (auto-detected; classifier's jerk 0.97 found no reps)\n" in capsys.readouterr().out
+
+
+def test_classifier_at_the_threshold_is_trusted(camera_clip, model):
+    clip, out = camera_clip
+    model("clean_and_jerk", cli.CLASSIFIER_MIN_PROB + 1e-6)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    assert analysed(out)["lift"] == "clean_and_jerk"
+
+
+def test_no_classifier_flag(camera_clip, model, monkeypatch, capsys):
+    clip, out = camera_clip
+    model("clean", 0.99)
+    monkeypatch.setattr(liftclass, "LiftClassifier", forbidden)
+    assert cli.main(["analyze", str(clip), "--no-video", "--no-classifier", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "snatch" and detected(d)
+    assert "lift: snatch (auto-detected)\n" in capsys.readouterr().out
+
+
+def forbidden(*a, **k):
+    raise AssertionError("the classifier must not be consulted here")
+
+
+def test_lift_option_beats_the_classifier(camera_clip, model, monkeypatch, capsys):
+    clip, out = camera_clip
+    model("clean", 0.99)
+    monkeypatch.setattr(liftclass, "LiftClassifier", forbidden)
+    assert cli.main(["analyze", str(clip), "--no-video", "--lift", "snatch", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "snatch" and not detected(d) and not any("classifier" in n for n in d["notes"])
+    assert "lift: snatch (--lift)\n" in capsys.readouterr().out
+
+
+def test_file_name_beats_the_classifier(cached_snatch, model, monkeypatch, capsys):
+    clip, out = cached_snatch
+    model("clean", 0.99)
+    monkeypatch.setattr(liftclass, "LiftClassifier", forbidden)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "snatch" and d["notes"][0].startswith("From the file name: snatch")
+    assert "lift: snatch (file name)\n" in capsys.readouterr().out
+
+
+def test_unsupported_file_name_is_not_second_guessed_by_the_classifier(tmp_path, model, monkeypatch, capsys):
+    out = tmp_path / "out"
+    clip = blank_clip(tmp_path / "snatch pull set 1 @ 80kg.mp4", snatch_tracks(out))
+    model("clean", 0.99)
+    monkeypatch.setattr(liftclass, "LiftClassifier", forbidden)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert "no dedicated analysis for this exercise yet" in d["notes"][0] and detected(d)
+    assert "(auto-detected)\n" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("exercise", ["pull", "press"])
+def test_classifier_naming_an_unanalysed_exercise_is_noted_and_the_lift_guessed(camera_clip, model, capsys, exercise):
+    clip, out = camera_clip
+    model(exercise, 0.93)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["notes"][0] == (f"The pose classifier reads this as a {exercise} (0.93). There is no dedicated analysis "
+                             "for this exercise yet, so the lift type below was guessed.")
+    assert d["lift"] == "snatch" and detected(d)
+    assert f"lift: snatch (auto-detected; classifier: {exercise} 0.93, which has no analysis)\n" in capsys.readouterr().out
+
+
+def test_unsure_unanalysed_exercise_is_not_noted(camera_clip, model):
+    clip, out = camera_clip
+    model("pull", 0.4)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["notes"][0].startswith("Detected lift") and not any("classifier" in n for n in d["notes"])
+
+
+def test_classifier_needs_pose(tmp_path, model, monkeypatch):
+    out = tmp_path / "out"
+    clip = blank_clip(tmp_path / "PXL_1.mp4", snatch_tracks(out, with_pose=False))
+    model("clean", 0.99)
+    monkeypatch.setattr(liftclass, "LiftClassifier", forbidden)
+    assert cli.main(["analyze", str(clip), "--no-pose", "--classical", "--no-video", "--out", str(out)]) == 0
+    assert detected(analysed(out))
+
+
+def test_classifier_that_cannot_judge_the_pose_falls_back(camera_clip, model, monkeypatch):
+    clip, out = camera_clip
+    model("clean", 0.99)
+    monkeypatch.setattr(liftclass, "features", lambda pose, fps: None)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    d = analysed(out)
+    assert d["lift"] == "snatch" and detected(d)
+
+
+@pytest.mark.parametrize("damage", ["garbage", "other features", "missing array"])
+def test_unusable_model_is_reported_and_ignored(camera_clip, model, capsys, damage):
+    clip, out = camera_clip
+    path = model("clean", 0.99)
+    if damage == "garbage":
+        path.write_bytes(b"not a model")
+    elif damage == "other features":
+        write_model(path, "clean", 0.99, features=np.array(["one", "two"]))
+    else:
+        write_model(path, "clean", 0.99, coef=None)
+    assert cli.main(["analyze", str(clip), "--no-video", "--out", str(out)]) == 0
+    assert f"lift classifier ignored ({path}): " in capsys.readouterr().out
+    d = analysed(out)
+    assert d["lift"] == "snatch" and detected(d)
+
+
+@pytest.fixture
+def camera_session(tmp_path):
+    """A folder with one camera-named clip whose pose tracks are already cached where `batch` will look."""
+    root, out = tmp_path / "Day 1", tmp_path / "out"
+    root.mkdir()
+    blank_clip(root / "PXL_20251017.mp4", snatch_tracks(out / "PXL_20251017"))
+    return root, out
+
+
+def index_row(out) -> list[str]:
+    (row,) = (out / "index.md").read_text(encoding="utf-8").splitlines()[4:]
+    return [c.strip() for c in row.split("|")[1:-1]]
+
+
+def test_batch_index_says_when_the_classifier_chose_the_lift(camera_session, model, capsys):
+    root, out = camera_session
+    model("clean", 0.91)
+    assert cli.main(["batch", str(root), "--out", str(out), "--no-video"]) == 0
+    assert "  clean (classifier, 0.91): " in capsys.readouterr().out
+    row = index_row(out)
+    assert row[0] == "[PXL_20251017.mp4](<PXL_20251017/report.md>)" and row[1] == "clean (classifier, 0.91)"
+
+    # read back from analysis.json on the next run, without analysing again
+    assert cli.main(["batch", str(root), "--out", str(out), "--no-video"]) == 0
+    capsys.readouterr()
+    assert index_row(out)[1] == "clean (classifier, 0.91)"
+
+
+def test_batch_skips_what_the_classifier_calls_an_unanalysed_exercise(camera_session, model, capsys):
+    root, out = camera_session
+    model("pull", 0.93)
+    assert cli.main(["batch", str(root), "--out", str(out), "--no-video"]) == 0
+    text = capsys.readouterr()
+    assert "skipped: the classifier reads this as a pull (0.93); no analysis for it yet" in text.out
+    assert "Traceback" not in text.err
+    assert index_row(out) == ["PXL_20251017.mp4", "pull (classifier, 0.93)", "", "", "", "",
+                              "skipped: no analysis for this exercise yet"]
+    assert sorted(p.name for p in (out / "PXL_20251017").iterdir()) == ["tracks.npz"]
+
+
+def test_batch_no_classifier_flag(camera_session, model, monkeypatch, capsys):
+    root, out = camera_session
+    model("pull", 0.93)
+    monkeypatch.setattr(liftclass, "LiftClassifier", forbidden)
+    assert cli.main(["batch", str(root), "--out", str(out), "--no-video", "--no-classifier"]) == 0
+    capsys.readouterr()
+    assert index_row(out)[1:3] == ["snatch", ""]
+
+
+def test_batch_without_a_model_is_unchanged(camera_session, capsys):
+    root, out = camera_session
+    assert cli.main(["batch", str(root), "--out", str(out), "--no-video"]) == 0
+    assert "  snatch (auto-detected): 1 reps" in capsys.readouterr().out
+    assert index_row(out)[1:4] == ["snatch", "", "1"]
+
+
+# ------------------------------------------------------------------ 3D body pass
+
+
+def test_body3d_flag_runs_the_worker_once_and_reports_3d_angles(camera_clip, body3d_worker, capsys):
+    clip, out = camera_clip
+    body3d_worker()
+    args = ["analyze", str(clip), "--no-video", "--no-keyframes", "--out", str(out)]
+    assert cli.main(args) == 0
+    plain = analysed(out)
+    assert not (out / "body3d.npz").exists() and not any("3D body model" in n for n in plain["notes"])  # only on request
+
+    assert cli.main([*args, "--body3d"]) == 0
+    text = capsys.readouterr().out
+    assert "3D body pass on" in text and (out / "body3d.npz").exists()
+    d = analysed(out)
+    assert any("3D body model (fake auto)" in n for n in d["notes"])
+    assert len(d["reps"]) == len(plain["reps"]) and d["lift"] == plain["lift"]
+
+    assert cli.main([*args, "--body3d"]) == 0  # the joints are kept beside the tracks and reused
+    assert "using cached 3D body joints" in capsys.readouterr().out
+
+
+def test_body3d_failure_is_reported_and_the_analysis_still_finishes(camera_clip, body3d_worker, capsys):
+    clip, out = camera_clip
+    body3d_worker("print('no weights', file=sys.stderr); sys.exit(3)")
+    assert cli.main(["analyze", str(clip), "--no-video", "--no-keyframes", "--body3d", "--out", str(out)]) == 0
+    assert "3D body pass skipped: the 3D body environment is incomplete: no weights" in capsys.readouterr().out
+    assert len(analysed(out)["reps"]) == 1 and not (out / "body3d.npz").exists()
+
+
+def test_body3d_needs_pose(squat_clip, tmp_path, body3d_worker, capsys):
+    body3d_worker()
+    out = tmp_path / "out"
+    assert cli.main(["analyze", str(squat_clip[0]), *BAR_ONLY, "--no-video", "--body3d", "--out", str(out)]) == 0
+    assert "3D body pass skipped: it needs pose" in capsys.readouterr().out

@@ -21,19 +21,21 @@ from pathlib import Path
 import numpy as np
 from sklearn.ensemble import ExtraTreesClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import LeaveOneGroupOut, cross_val_predict
+from sklearn.model_selection import LeaveOneGroupOut, LeaveOneOut, cross_val_predict
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from oly_coach.liftclass import FEATURE_NAMES, features
 from oly_coach.types import PoseTrack
 
-# exercise name (as written in file names) -> class. First match wins.
-CLASSES = [
-    (r"press in split|push press", "press"),
-    (r"\b(ext|extension)\b|pull to hip \+ clean ext", "pull"),
-    (r"hang snatch|snatch", "snatch"),
-    (r"clean\s*(\+|and|&)?\s*jerk", "clean_and_jerk"),
+# exercise name (as written in file names) -> class. First match wins; None leaves the clip out of training.
+CLEAN_AND_JERK = r"clean\s*(\+|and|&)?\s*jerk"
+CLASSES: list[tuple[str, str | None]] = [
+    (r"overhead squat|snatch balance", None),  # too few to learn, and neither a snatch nor a back squat
+    (r"press in split|snatch push press", "press"),
+    (r"push press", "jerk"),  # analysed as a jerk, and from the pose alone it is one
+    (r"\b(ext|extension|pull)\b", "pull"),
+    (r"snatch", "snatch"),
     (r"jerk", "jerk"),
     (r"clean", "clean"),
     (r"front squat", "front_squat"),
@@ -42,8 +44,12 @@ CLASSES = [
 
 
 def label_of(exercise: str) -> str | None:
+    if re.search(CLEAN_AND_JERK, exercise):
+        return "clean_and_jerk"
+    # A complex ("snatch pull + hang snatch") is labelled by its last part: that is where the bar ends up.
+    last = exercise.split("+")[-1]
     for pattern, name in CLASSES:
-        if re.search(pattern, exercise):
+        if re.search(pattern, last):
             return name
     return None
 
@@ -52,7 +58,6 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pose", default="data/pose")
     ap.add_argument("--out", default="models/lift_classifier.npz")
-    ap.add_argument("--C", type=float, default=1.0)
     args = ap.parse_args()
     root = Path(args.pose)
     index = json.loads((root / "index.json").read_text())
@@ -80,19 +85,34 @@ def main() -> None:
     print("classes:", dict(Counter(y)))
 
     models = {
-        "logistic regression": make_pipeline(StandardScaler(), LogisticRegression(C=args.C, max_iter=5000)),
+        "logistic regression": make_pipeline(StandardScaler(), LogisticRegression(max_iter=5000)),
         "extra trees": ExtraTreesClassifier(n_estimators=400, random_state=0, class_weight="balanced"),
     }
-    cv = LeaveOneGroupOut()
+    labels = sorted(set(y))
+    # A class filmed in one session only has no training clips left when that session is held out,
+    # so holding sessions out can say nothing about it.
+    spread = {c: len(set(groups[y == c])) for c in labels}
+    testable = np.isin(y, [c for c in labels if spread[c] > 1])
+    single = [c for c in labels if spread[c] == 1]
+
+    def per_class(pred: np.ndarray, classes: list[str]) -> str:
+        return ", ".join(f"{c} {np.mean(pred[y == c] == c):.0%} (n={int(np.sum(y == c))})" for c in classes)
+
     for name, model in models.items():
-        pred = cross_val_predict(model, X, y, cv=cv, groups=groups)
-        acc = float(np.mean(pred == y))
-        print(f"\n{name}: leave-one-session-out accuracy {acc:.1%} ({int((pred == y).sum())}/{len(y)})")
-        labels = sorted(set(y))
-        print("  per class: " + ", ".join(f"{c} {np.mean(pred[y == c] == c):.0%} (n={int((y == c).sum())})" for c in labels))
-        wrong = [(names[i], y[i], pred[i]) for i in range(len(y)) if pred[i] != y[i]]
-        for n, t, p in wrong:
-            print(f"  wrong: {n}: {t} -> {p}")
+        pred = cross_val_predict(model, X, y, cv=LeaveOneGroupOut(), groups=groups)
+        hit = pred == y
+        print(f"\n{name}")
+        print(f"  held-out sessions, classes seen in 2+ sessions: {hit[testable].mean():.1%} "
+              f"({int(hit[testable].sum())}/{int(testable.sum())})")
+        print("    " + per_class(pred, [c for c in labels if spread[c] > 1]))
+        for i in np.flatnonzero(testable & ~hit):
+            print(f"    wrong: {names[i]}: {y[i]} -> {pred[i]}")
+        if single:
+            print(f"  filmed in one session only, so not measurable this way: {', '.join(single)}")
+        loo = cross_val_predict(model, X, y, cv=LeaveOneOut()) == y
+        print(f"  held-out clips (flattering: other sets of the same session are in training): {loo.mean():.1%} "
+              f"({int(loo.sum())}/{len(y)})")
+        print("    " + ", ".join(f"{c} {loo[y == c].mean():.0%} (n={int((y == c).sum())})" for c in labels))
 
     final = models["logistic regression"].fit(X, y)
     scaler, lr = final[0], final[1]

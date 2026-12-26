@@ -86,7 +86,7 @@ def test_constant_velocity():
     assert np.allclose(k.vy, 2 * FPS * synth.SCALE, atol=1e-6)
     assert np.allclose(k.vx, 1 * FPS * synth.SCALE, atol=1e-6)
     assert np.allclose(k.ay, 0.0, atol=1e-4)
-    assert k.x[0] == pytest.approx(0) and k.y[0] == pytest.approx(0)
+    assert k.x[0] == pytest.approx(0, abs=1e-8) and k.y[0] == pytest.approx(0, abs=1e-8)
     assert k.y[-1] == pytest.approx(119 * 2 * synth.SCALE)
     assert np.allclose(k.speed, np.hypot(k.vx, k.vy))
     assert k.valid.all() and k.facing == 1
@@ -96,9 +96,10 @@ def test_constant_acceleration():
     t = np.arange(0, 1.5, 1 / FPS)
     y_m = 0.5 * 2.0 * t**2  # 2 m/s^2 upward
     k = bar_kinematics(synth.to_track(np.zeros_like(t), y_m), FPS)
-    assert np.allclose(k.y, y_m, atol=1e-6)
-    assert np.allclose(k.vy, 2.0 * t, atol=1e-4)
-    assert np.allclose(k.ay, 2.0, atol=1e-3)
+    inner = slice(12, -12)  # a low-pass filter cannot follow a curve right up to the ends of the record
+    assert np.allclose(k.y[inner], y_m[inner], atol=2e-3)
+    assert np.allclose(k.vy[inner], 2.0 * t[inner], atol=0.01)
+    assert np.allclose(k.ay[inner], 2.0, atol=0.05)
 
 
 def test_sinusoidal_motion_velocity():
@@ -149,7 +150,7 @@ def test_origin_is_the_first_valid_frame():
     k = bar_kinematics(bar, FPS)
     assert int(np.argmax(k.valid)) == 10
     # held at the first valid position (the smoothing window rounds the corner by a few mm)
-    assert np.allclose(k.y[:11], 0.0, atol=0.01) and np.allclose(k.y[:5], 0.0, atol=1e-9)
+    assert np.allclose(k.y[:11], 0.0, atol=0.01) and np.allclose(k.y[:3], 0.0, atol=1e-3)
     assert k.y[-1] == pytest.approx(49 * 2 * synth.SCALE, abs=1e-6)
 
 
