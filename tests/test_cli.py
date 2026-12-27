@@ -1,6 +1,7 @@
 import argparse
 import json
 import shutil
+import sys
 from typing import ClassVar
 
 import numpy as np
@@ -1022,3 +1023,74 @@ def test_body3d_needs_pose(squat_clip, tmp_path, body3d_worker, capsys):
     out = tmp_path / "out"
     assert cli.main(["analyze", str(squat_clip[0]), *BAR_ONLY, "--no-video", "--body3d", "--out", str(out)]) == 0
     assert "3D body pass skipped: it needs pose" in capsys.readouterr().out
+
+
+def test_bar_out_of_date_when_cached_before_plates_or_with_another_plate_model(tmp_path):
+    from oly_coach.cli import _bar_out_of_date
+
+    xy = np.zeros((3, 2))
+    old, other, current = tmp_path / "old.npz", tmp_path / "other.npz", tmp_path / "current.npz"
+    np.savez(old, bar_xy=xy)
+    np.savez(other, bar_xy=xy, plate0_xy=xy, settings=np.array(json.dumps({"pose": "balanced", "bar": "plate detector plates.onnx"})))
+    np.savez(current, bar_xy=xy, plate0_xy=xy, settings=np.array(json.dumps({"pose": "balanced", "bar": "plate detector plates_shaft.onnx"})))
+    now = "plate detector plates_shaft.onnx"
+    assert _bar_out_of_date(old, now) and _bar_out_of_date(other, now)
+    assert not _bar_out_of_date(current, now)
+    assert not _bar_out_of_date(tmp_path / "missing.npz", now)
+    (tmp_path / "broken.npz").write_bytes(b"not a zip")
+    assert not _bar_out_of_date(tmp_path / "broken.npz", now)
+
+
+# ------------------------------------------------------------------ one process per clip
+
+
+@pytest.fixture
+def apart(session, monkeypatch):
+    """`batch` with one process per clip, each on the bar-only classical path so no model is loaded."""
+    root, out, _ = session
+    monkeypatch.delenv(cli.IN_PROCESS_ENV)
+    real = cli._analyze_apart
+
+    def light(ns, *a, **k):
+        ns.no_pose, ns.classical = True, True
+        return real(ns, *a, **k)
+
+    monkeypatch.setattr(cli, "_analyze_apart", light)
+    return root, out
+
+
+def test_batch_runs_each_clip_in_its_own_process_and_reports_what_it_raised(apart, monkeypatch, capsys):
+    root, out = apart
+    assert cli.main(["batch", str(root), "--out", str(out / "apart"), "--no-video", "--no-keyframes", "--match", "squat"]) == 0
+    index = (out / "apart" / "index.md").read_text(encoding="utf-8")
+    assert "[back squat set 1 @ 100kg.mp4]" in index  # analysed by a child process
+    assert "| broken squat.mp4 | " in index and "failed: " in index  # the child's exception came back as text
+    assert not list((out / "apart").rglob(cli.CRASH_LOG))
+
+
+def test_batch_survives_a_clip_that_takes_its_process_down_and_redoes_it_next_time(apart, monkeypatch, capsys):
+    root, out = apart
+    out = out / "crash"
+    real = cli._child_command
+    die = "import ctypes, faulthandler, json, sys, pathlib; j = json.load(open(sys.argv[1])); " \
+          "f = open(pathlib.Path(j['args']['out']) / 'crash.log', 'w'); faulthandler.enable(f); faulthandler._sigsegv()"
+    calls = []
+
+    def sometimes(job):
+        calls.append(job)
+        return [sys.executable, "-c", die, str(job)] if "back squat" in json.loads(job.read_text())["args"]["video"] else real(job)
+
+    monkeypatch.setattr(cli, "_child_command", sometimes)
+    args = ["batch", str(root), "--out", str(out), "--no-video", "--no-keyframes", "--match", "squat set"]
+    assert cli.main(args) == 1  # a crash is reported in the exit code
+    text = capsys.readouterr().out
+    assert len(calls) == 2 and "trying once more" in text and "1 clip(s) crashed" in text
+    log = out / "back squat set 1 @ 100kg" / cli.CRASH_LOG
+    assert "failed: crashed (" in (out / "index.md").read_text(encoding="utf-8")
+    assert "access violation" in log.read_text(encoding="utf-8") or "Segmentation" in log.read_text(encoding="utf-8")
+
+    monkeypatch.setattr(cli, "_child_command", real)
+    assert cli.main(args) == 0  # the same command again redoes the clip that crashed
+    assert (out / "back squat set 1 @ 100kg" / "analysis.json").exists() and not log.exists()
+    (out / "back squat set 1 @ 100kg" / cli.CRASH_LOG).write_text("")  # a run stopped in the middle of this clip
+    assert cli.main(args) == 0 and not log.exists()  # it is redone, which clears the marker

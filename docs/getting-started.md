@@ -55,8 +55,9 @@ On `keyframes.jpg`:
 
 - Each boxed stretch of the height trace should be one lift. A lift with no box was missed; a box
   over walking or re-racking was invented.
-- The bar dot should sit on the bar in every tile. Green means a plate was seen in that frame, amber
-  means the position was carried by the hands.
+- The bar dot should sit on the bar in every tile, and the line through it should lie along the
+  barbell. Green means a plate was seen in that frame, blue that the bar's shaft was, and amber that
+  the position was carried by the hands.
 
 In `report.md`, read the lines starting with `>` first. `UNRELIABLE`, `Scale check` and
 `Camera is about N° off side-on` each say what not to trust. The table of notes is in

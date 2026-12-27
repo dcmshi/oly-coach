@@ -17,6 +17,12 @@ from oly_coach import body3d
 from . import synth
 
 
+@pytest.fixture(autouse=True)
+def batch_in_process(monkeypatch):
+    """`batch` analyses clips in this process, so that what a test patches is what runs."""
+    monkeypatch.setenv("OLY_COACH_IN_PROCESS", "1")
+
+
 @pytest.fixture(scope="session")
 def squat_clip(tmp_path_factory):
     """(path, true plate centres) of a tiny one-rep squat-like clip, written once per session."""

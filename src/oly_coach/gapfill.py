@@ -261,7 +261,7 @@ def _fill_one(plate: BarTrack, got: Followed, row: int, need: np.ndarray, fps: f
             xy[t] = plate.xy_px[t]
     conf[good] = FILLED_CONF
     radius[good] = np.interp(np.flatnonzero(good), known, plate.radius_px[known])
-    return BarTrack(xy, radius, conf, plate.aspect), good, ""
+    return BarTrack(xy, radius, conf, plate.aspect, shaft_px=plate.shaft_px), good, ""
 
 
 def fill(plates: list[BarTrack], ask: Request, got: Followed, fps: float) -> tuple[list[BarTrack], Outcome]:

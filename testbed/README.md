@@ -153,6 +153,20 @@ and the extra reps by lift type, and one line per clip that is off. The number o
 is taken as the reps marked real plus the ones marked missed, so the file keeps its value after
 the analysis changes. Rerun it after any change to tracking or segmentation.
 
+## What the bar's shaft adds
+
+For runs tracked with a plate model that has a shaft map
+(see [Training the plate detector](../docs/training-plate-detector.md#the-bars-shaft)):
+
+```
+uv run python testbed/check_shaft.py runs/session
+```
+
+It hides the plates for one second in every three, as if the detector had missed them, and places
+the bar there from the wrists alone and from the wrists plus the shaft line. Both are compared with
+where the plates put the bar. It prints the height error of each in plate radii, and how often a
+shaft line was found, over all frames and over those with no plate detected.
+
 ## The metric scale against gravity and the lifter's height
 
 Distances and speeds come from the plate's size in the image. `check_scale.py` tests that scale

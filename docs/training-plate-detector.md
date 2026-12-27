@@ -153,11 +153,13 @@ result by running the pipeline on a clip and watching `overlay.mp4`.
 exists:
 
 1. The path in the `OLY_COACH_PLATE_MODEL` environment variable
-2. `models/plates.onnx`, relative to the directory you run `oly-coach` from
-3. `~/.cache/oly-coach/plates.onnx`
+2. `models/plates_shaft.onnx`, relative to the directory you run `oly-coach` from (the detector with a
+   shaft map, see [The bar's shaft](#the-bars-shaft))
+3. `models/plates.onnx`, relative to the same directory
+4. `~/.cache/oly-coach/plates.onnx`
 
-The training script writes to the second location by default, so running `oly-coach` from the repo root
-picks the model up with no further steps. Copy it to the third location to use it from anywhere.
+`train_plates.py` writes to the third location by default, so running `oly-coach` from the repo root
+picks the model up with no further steps. Copy it to the last location to use it from anywhere.
 
 Check that it is in use:
 
@@ -189,4 +191,47 @@ the fusion with the hands are the same as for the classical tracker. See
 [How it works](how-it-works.md#2-bar-tracking).
 
 The model expects a BGR image normalised with ImageNet mean and standard deviation, with sides padded to
-a multiple of 32. The input is named `image`, and the outputs are `heat`, `wh` and `off`.
+a multiple of 32. The input is named `image`, and the outputs are `heat`, `wh` and `off`, plus `shaft`
+in a model from `train_shaft.py`.
+
+## The bar's shaft
+
+Optional. The plate detector can be taught to mark the bar's shaft as well, so that the bar can be
+placed in frames where no plate is detected without relying on the wrists alone.
+
+It needs no labelling. Where both plates of a bar are tracked, the shaft is the line between their
+centres, so clips you have already analysed supply the examples:
+
+```
+uv run oly-coach batch path/to/videos --no-video              # if they are not analysed yet
+python training/shaft_frames.py runs/videos path/to/videos    # frames and labels into data/shaft
+python training/train_shaft.py --epochs 12                    # writes models/plates_shaft.onnx
+```
+
+Run the last two in the training environment. `shaft_frames.py` takes the folder of runs and the
+folder of videos they came from (the same relative paths), and writes up to `--per-clip` frames
+(default 48) per clip, spread over the heights the bar reached.
+
+`train_shaft.py` does not change the plate detector. It loads `models/plates.pt`, freezes it, and
+trains a second decoder on the same trunk that outputs one more map: per cell, whether the lifter's
+bar passes through it. The exported file gives the same plate outputs as `models/plates.onnx` and
+is picked up in preference to it. It prints, for clips held out of training, how often a line was
+found and how far the bar's true middle was from it, in plate radii.
+
+| flag | default | meaning |
+|---|---|---|
+| `--data` | `data/shaft` | Folder written by `shaft_frames.py` |
+| `--plates` | `models/plates.pt` | Weights of the trained plate detector |
+| `--out` | `models/plates_shaft.onnx` | Exported model |
+| `--epochs`, `--batch`, `--lr` | 30, 8, 1e-3 | Training settings |
+| `--hold-out` | none | Clip tags (the first eight characters of a frame's file name) to keep out of training, in addition to a random tenth of the clips |
+
+A clip analysed with another model file is tracked again when you next run it, pose included. To
+bring a whole session up to date and keep the pose, use `oly-coach batch ... --update-tracks`, which
+can be stopped and started again.
+`testbed/check_shaft.py` then measures what the shaft adds (see the test bed README).
+
+Limits: the labels are only as good as the plate tracks, and they all come from frames in which both
+plates were detected, which are not the frames the shaft is needed for. Vertical blur is added in
+training to narrow that gap. Bars other than the lifter's are not marked in the labels, so the model
+learns to leave them alone, as far as the footage shows any.

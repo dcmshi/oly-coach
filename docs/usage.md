@@ -45,7 +45,7 @@ uv run oly-coach analyze path/to/lift.mp4 --cloud --show
 | `--review` | off | Ask a vision model to check the reps on `keyframes.jpg`. See [Review by a vision model](#review-by-a-vision-model). |
 | `--review-model` | see below | OpenRouter model id for `--review`. |
 | `--retrack` | off | Ignore the cached tracks and run pose and bar tracking again. |
-| `--retrack-bar` | off | Track the bar again but keep the cached pose. For clips cached by an older version, whose bar track cannot be brought up to date otherwise. |
+| `--retrack-bar` | off | Track the bar again but keep the cached pose. For clips cached by an older version or with a different plate model. |
 | `--classical` | off | Use classical ellipse fitting for the plate even if a learned plate detector model is found. |
 | `--no-classifier` | off | Do not use the learned lift classifier even if a model is found. See [How the lift type is chosen](#how-the-lift-type-is-chosen). |
 | `--cloud` | off | Also build the 3D point-cloud recording `scene.rrd`. |
@@ -126,10 +126,11 @@ uv run oly-coach batch path/to/session --match snatch --limit 5 --no-video
 | `--no-keyframes` | off | Do not write the keyframe contact sheets. |
 | `--retrack` | off | Re-run tracking and analysis for every clip. |
 | `--retrack-bar` | off | Track the bar again in every clip, keeping each clip's cached pose. |
-| `--update-tracks` | off | Track the bar again only in clips whose tracks were cached by an older version; the rest are left alone. Safe to rerun after an interruption. |
+| `--update-tracks` | off | Track the bar again only in clips whose bar track is out of date: cached by an older version, or made with a different plate model from the one found now. The cached pose is kept and the rest are left alone. Safe to rerun after an interruption. |
 | `--again` | off | Analyse clips that already have results again, from their cached tracks. Without it (or a retrack flag) such clips are only listed. |
 | `--fill-gaps`, `--body3d` | off | As for `analyze`, on every clip. |
 | `--no-classifier` | off | As for `analyze`. |
+| `--in-process` | off | Analyse every clip in the batch's own process instead of one process per clip. A crash then ends the batch. |
 
 What it does:
 
@@ -147,6 +148,12 @@ What it does:
   file for the index. Pass `--retrack` to redo it. A changed `--height-cm` alone does not trigger a
   re-run.
 - Does not stop on a failing clip. The error is printed and the index row says `failed: ...`.
+- Runs each clip in a process of its own. If that process dies (a fault inside a native library, or
+  the system killing it for memory), the clip is tried once more. If it dies again the index row says
+  `failed: crashed (...)`, the batch carries on with the next clip, and it exits with code 1 at the
+  end. Where the clip was when it died is in `crash.log` in its output folder.
+- To resume after a crash or after stopping a batch, run the same command again. Finished clips are
+  only listed; a clip that was in progress (it still has a `crash.log`) or never started is analysed.
 - Never builds the 3D scene. Use `analyze --cloud` on a single clip for that.
 - Uses the learned plate detector whenever one is found. There is no `--classical` flag here.
 
@@ -262,9 +269,10 @@ Events are labelled on the first rep only.
 The quickest way to check that the reps are real and the events sit where they should. It shows the
 video frame at every event of every rep (start, bottom, peak speed, catch and so on), labelled with the
 frame number and event, with the skeleton and the bar position drawn on. The bar dot is green where a
-plate was detected and amber where the position was carried by the hands.
+plate was detected, blue where the bar was placed on its detected shaft, and amber where the position
+was carried by the hands. When both plates are tracked, the barbell is drawn as a line from tip to tip.
 
-Under the frames is the bar height over the whole clip, green and amber in the same way, with each rep
+Under the frames is the bar height over the whole clip, in the same three colours, with each rep
 boxed. A lift with no box is a missed rep; a box over walking or re-racking is an invented one; two dips
 inside one jerk box mean the dip timing belongs to the wrong dip.
 
@@ -374,6 +382,8 @@ against answers you write down (see the top of that file).
 | White lines and dots | The tracked skeleton |
 | Green circle | The tracked bar position, drawn with the plate's radius. A plate was detected in this frame |
 | Amber circle | No plate detected in this frame. In a short dropout (under about 0.3 s) the position is interpolated between the plate positions on either side; in a longer one it follows the wrists |
+| Blue circle | No plate detected, but the bar's shaft was, and the position was put on it. Only with a plate model that has a shaft map |
+| Line through the circle | The barbell from tip to tip, when both plates are tracked. Same colour as the circle |
 | White dot | The smoothed bar position used for the metrics |
 | Coloured line | Bar path of the current rep, coloured by bar speed (0 to 2.5 m/s) |
 | Grey vertical line | Vertical through the bar position at the start of the rep |

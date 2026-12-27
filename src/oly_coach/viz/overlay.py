@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from ..analysis import Result
-from ..types import KP, SKELETON, BarTrack, PoseTrack
+from ..types import KP, SHAFT_CONF, SKELETON, BarTrack, PoseTrack
 from ..video import Writer
 
 MAX_SPEED = 2.5  # m/s mapped to the top of the colour scale
@@ -95,8 +95,11 @@ def render(
 
         if np.isfinite(bar.xy_px[t]).all() and np.isfinite(bar.radius_px[t]):
             seen = bar.conf[t] > 0.5
-            cv2.circle(img, tuple(map(int, bar.xy_px[t])), int(bar.radius_px[t]), (80, 255, 80) if seen else (0, 200, 255),
-                       u, cv2.LINE_AA)
+            colour = (80, 255, 80) if seen else (255, 200, 0) if bar.conf[t] >= SHAFT_CONF else (0, 200, 255)
+            if bar.ends_px is not None and np.isfinite(bar.ends_px[t]).all():  # the barbell, tip to tip
+                a, b = bar.ends_px[t]
+                cv2.line(img, tuple(map(int, a)), tuple(map(int, b)), colour, u, cv2.LINE_AA)
+            cv2.circle(img, tuple(map(int, bar.xy_px[t])), int(bar.radius_px[t]), colour, u, cv2.LINE_AA)
         cv2.circle(img, tuple(map(int, px[t])), 4 * u, (255, 255, 255), -1, cv2.LINE_AA)
 
         s = h / 900

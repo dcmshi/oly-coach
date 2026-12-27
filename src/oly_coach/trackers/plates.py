@@ -2,7 +2,10 @@
 barbell tracker falls back to classical ellipse fitting.
 
 Train one with training/train_plates.py; it is looked for at, in order:
-$OLY_COACH_PLATE_MODEL, ./models/plates.onnx, ~/.cache/oly-coach/plates.onnx.
+$OLY_COACH_PLATE_MODEL, ./models/plates_shaft.onnx, ./models/plates.onnx, ~/.cache/oly-coach/plates.onnx.
+
+A model from training/train_shaft.py has a fourth output, a map of the bar's shaft; with one,
+`shaft()` gives the bar as a line in the frame last looked at.
 """
 
 from __future__ import annotations
@@ -14,6 +17,8 @@ from typing import cast
 import cv2
 import numpy as np
 
+from .shaft import fit_line
+
 STRIDE = 4
 LONG_SIDE = 960
 _MEAN = np.array([0.406, 0.456, 0.485], dtype=np.float32)  # BGR
@@ -21,7 +26,7 @@ _STD = np.array([0.225, 0.224, 0.229], dtype=np.float32)
 
 
 def find_model() -> Path | None:
-    candidates = [os.environ.get("OLY_COACH_PLATE_MODEL"), "models/plates.onnx",
+    candidates = [os.environ.get("OLY_COACH_PLATE_MODEL"), "models/plates_shaft.onnx", "models/plates.onnx",
                   Path.home() / ".cache" / "oly-coach" / "plates.onnx"]
     for c in candidates:
         if c and Path(c).exists():
@@ -42,6 +47,7 @@ class PlateDetector:
         )
         self.session = ort.InferenceSession(str(path), providers=[*providers, "CPUExecutionProvider"])
         self.threshold = threshold
+        self._shaft: tuple[np.ndarray, float] | None = None  # shaft map of the last frame, and pixels per cell
 
     def __call__(self, frame_bgr: np.ndarray) -> np.ndarray:
         """Plates in the frame as rows of (cx, cy, width, height, score), full-resolution pixels."""
@@ -53,7 +59,8 @@ class PlateDetector:
             img = cv2.copyMakeBorder(img, 0, ph, 0, pw, cv2.BORDER_CONSTANT, value=(114, 114, 114))
         x = ((img.astype(np.float32) / 255 - _MEAN) / _STD).transpose(2, 0, 1)[None]
         outputs = cast("list[np.ndarray]", self.session.run(None, {"image": np.ascontiguousarray(x)}))
-        heat, wh, off = (o[0] for o in outputs)
+        heat, wh, off = (o[0] for o in outputs[:3])
+        self._shaft = (outputs[3][0, 0], STRIDE / s) if len(outputs) > 3 else None
         hm = heat[0]
         peak = (hm == cv2.dilate(hm, np.ones((3, 3), np.uint8))) & (hm > self.threshold)
         ys, xs = np.nonzero(peak)
@@ -64,3 +71,17 @@ class PlateDetector:
         out[:, 3] = wh[1, ys, xs] * STRIDE / s
         out[:, 4] = hm[ys, xs]
         return out
+
+    def shaft(self, near: np.ndarray | None = None, reach: float | None = None) -> np.ndarray | None:
+        """The bar in the frame last passed in, as (x, y, dx, dy, score) in full-resolution pixels: a point
+        on the shaft and its direction. None if the model has no shaft map or no bar was found within
+        `reach` pixels of `near`."""
+        if self._shaft is None:
+            return None
+        heat, cell = self._shaft
+        usable = near is not None and reach is not None and bool(np.isfinite(near).all())
+        line = fit_line(heat, np.asarray(near) / cell if usable else None, reach / cell if usable and reach else None)
+        if line is None:
+            return None
+        line[:2] *= cell
+        return line

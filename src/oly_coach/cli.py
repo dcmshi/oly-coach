@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from pathlib import Path
@@ -72,17 +75,19 @@ def _cached_plates(z) -> list[BarTrack]:
     plates = []
     while f"plate{len(plates)}_xy" in z:
         i = len(plates)
-        plates.append(BarTrack(z[f"plate{i}_xy"], z[f"plate{i}_r"], z[f"plate{i}_conf"], z.get(f"plate{i}_aspect", None)))
+        plates.append(BarTrack(z[f"plate{i}_xy"], z[f"plate{i}_r"], z[f"plate{i}_conf"], z.get(f"plate{i}_aspect", None),
+                               shaft_px=z.get("shaft", None)))
     return plates
 
 
-def _cached_before_plates(cache: Path) -> bool:
-    """Whether a clip's tracks were cached by a version that did not keep the plate tracks apart."""
+def _bar_out_of_date(cache: Path, bar: str) -> bool:
+    """Whether a clip's cached bar track needs redoing: it was cached by a version that did not keep the
+    plate tracks apart, or made by a plate tracker other than `bar`, the one this run would use."""
     if not cache.exists():
         return False
     try:
         with np.load(cache) as z:
-            return "plate0_xy" not in z
+            return "plate0_xy" not in z or ("settings" in z and json.loads(str(z["settings"])).get("bar") != bar)
     except (OSError, ValueError, zipfile.BadZipFile):
         return False
 
@@ -115,7 +120,8 @@ def analyze(args: argparse.Namespace) -> int:
     plates: list[BarTrack] = []
     if cache.exists() and not args.retrack:
         with np.load(cache) as z:
-            changed = _cache_mismatch(z, settings)
+            # with --retrack-bar the bar is tracked again whatever made the cached one, so only the pose has to match
+            changed = _cache_mismatch(z, {"pose": settings["pose"]} if getattr(args, "retrack_bar", False) else settings)
             if changed:
                 print(f"cached tracks do not match this run ({changed}); retracking")
             else:
@@ -153,6 +159,8 @@ def analyze(args: argparse.Namespace) -> int:
             arrays |= {f"plate{i}_xy": pl.xy_px, f"plate{i}_r": pl.radius_px, f"plate{i}_conf": pl.conf}
             if pl.aspect is not None:
                 arrays[f"plate{i}_aspect"] = pl.aspect
+        if plates and plates[0].shaft_px is not None:
+            arrays["shaft"] = plates[0].shaft_px
         if pose is not None:
             arrays |= {"pose_xy": pose.xy_px, "pose_conf": pose.conf}
         # numpy's stub has `allow_pickle: bool` next to **kwds, so any **dict of arrays is rejected
@@ -333,6 +341,74 @@ def review_cmd(args: argparse.Namespace) -> int:
     return 0 if done or all((r / "review.json").exists() for r in runs) else 1
 
 
+IN_PROCESS_ENV = "OLY_COACH_IN_PROCESS"  # set to 1 to analyse a batch's clips in the batch's own process
+CRASH_LOG = "crash.log"
+_EXIT_NAMES = {3221225477: "access violation", 3221225725: "stack overflow", 3221226505: "stack buffer overrun",
+               -11: "segmentation fault", 139: "segmentation fault", -9: "killed", 137: "killed"}
+
+
+class ClipError(Exception):
+    """What `analyze` raised in a clip's own process, as text."""
+
+
+class Crashed(Exception):
+    """A clip's analysis took its process down (a fault in native code, or the system killed it)."""
+
+
+def _child_command(job: Path) -> list[str]:
+    return [sys.executable, "-m", "oly_coach.cli", "_clip", str(job)]
+
+
+def _analyze_apart(ns: argparse.Namespace, tries: int = 2) -> None:
+    """Run `analyze` for one clip in a process of its own, so that a crash there costs that clip and not the batch.
+
+    A fault in a native library cannot be caught from Python; it ends the process. The child
+    writes where it was to `crash.log` in the clip's folder. Such faults have been intermittent,
+    so the clip is tried once more before it is given up on. Raises what `analyze` raised, or
+    `Crashed`.
+    """
+    out = Path(ns.out)
+    out.mkdir(parents=True, exist_ok=True)
+    for attempt in range(1, tries + 1):
+        with tempfile.TemporaryDirectory() as tmp:
+            job, result = Path(tmp) / "job.json", Path(tmp) / "result.json"
+            job.write_text(json.dumps({"args": vars(ns), "result": str(result)}), encoding="utf-8")
+            code = subprocess.run(_child_command(job), env={**os.environ, "PYTHONUNBUFFERED": "1"}, check=False).returncode
+            answer = json.loads(result.read_text(encoding="utf-8")) if result.exists() else None
+        if answer is not None:
+            (out / CRASH_LOG).unlink(missing_ok=True)
+            if "unsupported" in answer:
+                raise Unsupported(*answer["unsupported"])
+            if "error" in answer:
+                raise ClipError(answer["error"])
+            return
+        what = _EXIT_NAMES.get(code, "the process ended early")
+        print(f"  the analysis crashed ({what}, exit code {code})" + ("; trying once more" if attempt < tries else ""))
+    raise Crashed(f"crashed ({what}, exit code {code}); where it was is in {out / CRASH_LOG}")
+
+
+def _clip(args: argparse.Namespace) -> int:
+    """Hidden command: analyse the one clip described in a job file written by `batch`."""
+    import faulthandler
+    import traceback
+
+    job = json.loads(Path(args.job).read_text(encoding="utf-8"))
+    ns = argparse.Namespace(**job["args"])
+    answer: dict = {"ok": True}
+    with (Path(ns.out) / CRASH_LOG).open("w", encoding="utf-8") as log:
+        faulthandler.enable(log, all_threads=True)
+        try:
+            analyze(ns)
+        except Unsupported as e:
+            answer = {"unsupported": [e.exercise, e.prob]}
+        except Exception as e:  # noqa: BLE001 - reported to the batch, which carries on
+            traceback.print_exc()
+            answer = {"error": f"{type(e).__name__}: {e}"}
+        faulthandler.disable()
+    Path(job["result"]).write_text(json.dumps(answer), encoding="utf-8")
+    return 0
+
+
 def batch(args: argparse.Namespace) -> int:
     """Analyse every video under a folder, using file names for the lift type, and write an index."""
     import traceback
@@ -344,6 +420,9 @@ def batch(args: argparse.Namespace) -> int:
         files = [p for p in files if args.match.lower() in str(p.relative_to(root)).lower()]
     files = files[: args.limit] if args.limit else files
     rows = []
+    crashed = 0
+    run_clip = analyze if args.in_process or os.environ.get(IN_PROCESS_ENV) == "1" else _analyze_apart
+    bar_now = _track_settings(argparse.Namespace(no_pose=False, pose_model=args.pose_model, classical=False))[0]["bar"]
     for i, src in enumerate(files, 1):
         rel = src.relative_to(root)
         clip = parse_name(src)
@@ -354,9 +433,10 @@ def batch(args: argparse.Namespace) -> int:
             print("  skipped: no analysis for this exercise yet")
             continue
         try:
-            stale = args.update_tracks and _cached_before_plates(out / "tracks.npz")
-            if not (out / "analysis.json").exists() or args.retrack or args.retrack_bar or args.again or stale:
-                analyze(argparse.Namespace(
+            stale = args.update_tracks and _bar_out_of_date(out / "tracks.npz", bar_now)
+            unfinished = (out / CRASH_LOG).exists()  # left by a run that crashed or was stopped in this clip
+            if not (out / "analysis.json").exists() or args.retrack or args.retrack_bar or args.again or stale or unfinished:
+                run_clip(argparse.Namespace(
                     video=str(src), out=str(out), lift=None, height_cm=args.height_cm, device=args.device,
                     pose_model=args.pose_model, no_pose=False, no_video=args.no_video, retrack=args.retrack,
                     retrack_bar=args.retrack_bar or stale,
@@ -371,9 +451,16 @@ def batch(args: argparse.Namespace) -> int:
             rows.append((rel, f"{e.exercise} (classifier, {e.prob:.2f})", clip, None,
                          "skipped: no analysis for this exercise yet"))
             print(f"  skipped: the classifier reads this as a {e.exercise} ({e.prob:.2f}); no analysis for it yet")
+        except Crashed as e:
+            crashed += 1
+            print(f"  failed: {e}")
+            rows.append((rel, clip.exercise, clip, None, f"failed: {e}"))
         except Exception as e:  # noqa: BLE001 - one bad clip should not stop a whole session
-            traceback.print_exc()
-            rows.append((rel, clip.exercise, clip, None, f"failed: {type(e).__name__}: {e}"))
+            if isinstance(e, ClipError):
+                print(f"  failed: {e}")  # its traceback was printed by the clip's own process
+            else:
+                traceback.print_exc()
+            rows.append((rel, clip.exercise, clip, None, f"failed: {e}" if isinstance(e, ClipError) else f"failed: {type(e).__name__}: {e}"))
 
     lines = [f"# {root.name}", "", "| clip | lift | load | reps | peak speed (m/s) | flags | notes |", "|---|---|---|---|---|---|---|"]
     for rel, exercise, clip, d, problem in rows:
@@ -398,7 +485,10 @@ def batch(args: argparse.Namespace) -> int:
     out_root.mkdir(parents=True, exist_ok=True)
     (out_root / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"\nwrote {out_root / 'index.md'}")
-    return 0
+    if crashed:
+        print(f"{crashed} clip(s) crashed and were left as they were. Run the same command again to redo them; "
+              "the clips that finished are not redone.")
+    return 1 if crashed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -453,7 +543,12 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--body3d", action="store_true", help="also run the 3D body pass on each clip")
     b.add_argument("--review", action="store_true", help="also review each clip's keyframes via OpenRouter")
     b.add_argument("--review-model")
+    b.add_argument("--in-process", action="store_true",
+                   help="analyse every clip in this process instead of one process per clip (a crash then ends the batch)")
     b.set_defaults(fn=batch)
+    c = sub.add_parser("_clip")  # what batch starts for each clip; not for use by hand
+    c.add_argument("job")
+    c.set_defaults(fn=_clip)
     r = sub.add_parser("review", help="check finished runs with a vision model via OpenRouter (needs OPENROUTER_API_KEY)")
     r.add_argument("run", help="a run folder, or a folder of run folders")
     r.add_argument("--model", help="OpenRouter model id (default: $OLY_COACH_REVIEW_MODEL, else the built-in default)")

@@ -193,6 +193,17 @@ sides give a track, both are used. Otherwise the single best track is used.
     median-filtered over five frames. A correction is added: the difference between the plate-based
     path and the grip at the edges of the gap, interpolated across it (gaps up to 1.5 s). The path
     therefore has no step where plate tracking drops out or resumes.
+  - If the plate model has a shaft map (see
+    [Training the plate detector](training-plate-detector.md#the-bars-shaft)), each frame also has the
+    bar as a line: the marked cells within six plate radii of the grip are fitted with a straight
+    line, joining the pieces either side of the lifter (`trackers/shaft.py`). In the longer gaps the
+    wrist-based position is then moved onto that line, keeping its x and taking the height from the
+    line (`height_at`), with confidence 0.45. Any standing difference between the line and the
+    plate-based positions either side of the gap is carried across it. A line more than five radii
+    from the wrist-based position is ignored. Where a plate is detected the line is not used.
+- When both plates place the bar, the positions of its two tips are also worked out, from the middle
+  and each plate's place about it, allowing for the nearer half looking longer (`_bar_ends`). They are
+  only drawn, not measured from.
 - The view aspect is the mean of the plates' median short/long axis ratios. With two plates it is
   also estimated from their separation, and the smaller value is used. See
   [section 3](#3-metric-scale-and-view-angle).

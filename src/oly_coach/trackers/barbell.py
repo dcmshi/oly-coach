@@ -18,12 +18,14 @@ import cv2
 import numpy as np
 
 from ..signal import fill_gaps
-from ..types import BarTrack, PoseTrack
+from ..types import SHAFT_CONF, BarTrack, PoseTrack
+from .shaft import height_at
 
 WORK_SIDE = 960  # detection runs on frames downscaled to this long side
 MAX_CANDIDATES = 8
 MISS_COST = 1.2
 PLATE_SEPARATION_M = 1.36  # centre to centre of the innermost plates on an Olympic bar
+BAR_LENGTH_M = 2.2  # men's bar, tip to tip; the women's is 2.01
 _ANGLES = np.linspace(0, 2 * np.pi, 64, endpoint=False)
 _COS, _SIN = np.cos(_ANGLES), np.sin(_ANGLES)
 
@@ -481,6 +483,7 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
     est = np.full((len(plates), n, 2), np.nan)
     both = np.isfinite(scaled[0]).all(axis=1) & np.isfinite(scaled[1]).all(axis=1) if len(plates) == 2 else np.zeros(n, bool)
     rigid = False
+    from_middle: list[np.ndarray] = []  # each scaled plate's offset from the middle of the bar
     if both.sum() >= 10:
         # Two ends of one bar keep their distance. If these two do not, one of them is something else
         # (a plate in the rack, a plate half behind the lifter) and they cannot place the bar between them.
@@ -492,7 +495,8 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
         middle = np.where(both[:, None], (scaled[0] + scaled[1]) / 2, np.nan)
         for i, at in enumerate(scaled):
             seen = np.isfinite(at).all(axis=1)
-            est[i, seen] = (at - _slow_offset(at, middle, half=int(2.0 * fps)))[seen]
+            from_middle.append(_slow_offset(at, middle, half=int(2.0 * fps)))
+            est[i, seen] = (at - from_middle[i])[seen]
     else:
         sized = sized and len(plates) == 1
         # Once the plate is at the scale of the hands its offset from them is fixed, so it is taken
@@ -532,6 +536,19 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
     correction = fill_gaps(correction, max_gap=int(1.5 * fps)) if known.any() else correction
     correction = np.where(np.isfinite(correction), correction, 0.0)
     xy[fill], conf[fill] = steady[fill] + correction[fill], carried_conf
+    shaft = plates[0].shaft_px
+    if shaft is not None and np.isfinite(r):
+        # Where the detector also saw the shaft, the bar is on that line, whatever the wrists say: the
+        # hands give where along the bar, the line gives the height. Any standing difference between
+        # the line and the plate-based positions either side of the gap is carried across it, as above.
+        on_line = np.full_like(xy, np.nan)
+        for t in np.flatnonzero(np.isfinite(shaft).all(axis=1) & np.isfinite(xy).all(axis=1)):
+            on_line[t] = height_at(shaft[t], xy[t])
+        bias = np.where(known[:, None], xy - on_line, np.nan)
+        bias = fill_gaps(_median_filter(bias, half=int(fps))) if np.isfinite(bias).any() else bias
+        bias = np.where(np.isfinite(bias), bias, 0.0)
+        use = fill & np.isfinite(on_line).all(axis=1) & (np.linalg.norm(on_line - xy, axis=1) < 5 * r)
+        xy[use], conf[use] = (on_line + bias)[use], SHAFT_CONF
     aspect = float(np.nanmean(aspects)) if aspects else 1.0
     if len(plates) == 2 and np.isfinite(r):
         # Two plates side by side in the image means the bar is seen end-on to some degree:
@@ -541,7 +558,24 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
         if both.sum() >= 5:
             sep_m = float(np.median(np.abs(plates[0].xy_px[both, 0] - plates[1].xy_px[both, 0]))) * 0.225 / r
             aspect = min(aspect, float(np.cos(np.arcsin(np.clip(sep_m / PLATE_SEPARATION_M, 0.0, 1.0)))))
-    return BarTrack(xy_px=xy, radius_px=np.full(n, r), conf=conf, aspect=np.full(n, aspect))
+    ends = _bar_ends(xy, from_middle, gain) if rigid else None
+    return BarTrack(xy_px=xy, radius_px=np.full(n, r), conf=conf, aspect=np.full(n, aspect), ends_px=ends, shaft_px=shaft)
+
+
+def _bar_ends(middle: np.ndarray, from_middle: list[np.ndarray], gain: list[float]) -> np.ndarray:
+    """(N, 2, 2) image positions of the bar's two tips, from its middle and where each plate sits about it.
+
+    A point a fraction t of the way from the middle to plate 1 (t = -1 is plate 0) is the average
+    of the two plates weighted by (1 -/+ t) times their depth, and a plate's depth goes as its
+    gain. The tips are past the plates, at half the bar's length over half the plate separation.
+    """
+    out = np.full((len(middle), 2, 2), np.nan)
+    reach = BAR_LENGTH_M / PLATE_SEPARATION_M
+    for j, t in enumerate((-reach, reach)):
+        weight = (1 - t) * gain[0] + (1 + t) * gain[1]
+        if weight > 0.2:  # less, and the tip is at or behind the lens
+            out[:, j] = ((1 - t) * (middle + from_middle[0]) + (1 + t) * (middle + from_middle[1])) / weight
+    return out
 
 
 def _link_refined(cands: list[np.ndarray], priors: list[Prior]) -> BarTrack:
@@ -584,7 +618,8 @@ def track_plates(
 ) -> list[BarTrack]:
     """The plate tracks before they are fused with the hands: one, or two when both plates are followed."""
     priors = priors_from_pose(pose) if pose is not None else None
-    cands, used = [], []
+    cands, used, lines = [], [], []
+    find_shaft = getattr(detector, "shaft", None)
     for i, frame in enumerate(frames):
         if priors is not None:
             p = priors[i]
@@ -593,10 +628,21 @@ def track_plates(
             p = Prior(0.04 * hgt, 0.22 * hgt)
         cands.append(propose_learned(frame, p, detector, background) if detector else propose(frame, p, background))
         used.append(p)
+        # The bar passes through the hands, give or take where the wrists were put; another bar in the room does not.
+        line = find_shaft(p.grip, 6 * p.r_expected if p.r_expected else None) if find_shaft else None
+        lines.append(line if line is not None else np.full(5, np.nan))
         if progress:
             progress(i)
+    shaft = np.array(lines).reshape(-1, 5)
+
+    def with_shaft(tracks: list[BarTrack]) -> list[BarTrack]:
+        if np.isfinite(shaft).any():
+            for t in tracks:
+                t.shaft_px = shaft
+        return tracks
+
     if pose is None:
-        return [link(cands, used)]
+        return with_shaft([link(cands, used)])
 
     # Off side-on, both plates are visible, one each side of the hands, and each is hidden or
     # washed out at different times. Track them separately and fuse; side-on there is only one.
@@ -623,7 +669,7 @@ def track_plates(
     halves = [_link_refined(side(sign), used) for sign in (-1, 1)]
     halves = [h for h in halves if (h.conf > 0.5).mean() >= 0.08 and travels(h)]
     plates = halves if len(halves) == 2 or (halves and (halves[0].conf > 0.5).sum() > (whole.conf > 0.5).sum()) else [whole]
-    return [t for t in plates if travels(t)] or plates
+    return with_shaft([t for t in plates if travels(t)] or plates)
 
 
 def drop_inconsistent(bar: BarTrack, priors: list[Prior], window: int = 15, tol: float = 0.6) -> BarTrack:

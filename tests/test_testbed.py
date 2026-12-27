@@ -419,3 +419,36 @@ def test_check_scale_reads_gravity_from_a_dropped_bar_and_compares_the_height(tm
     text = capsys.readouterr().out
     assert "1 runs" in text and "over 1.70 m in shoes" in text and "height ratio 0.90" in text
     assert check.main([str(tmp_path / "missing")]) == 1
+
+
+# ------------------------------------------------------------------ what the bar's shaft adds
+
+
+def test_check_shaft_compares_wrists_with_the_shaft_line_where_plates_are_hidden(tmp_path, capsys, snatch_bar, snatch_pose):
+    from oly_coach.types import KP
+
+    from . import synth
+    from .test_barbell_tracker import R_BAR, two_plates
+    from .test_shaft import lines_through
+
+    check = load("check_shaft")
+    a, b = two_plates(snatch_bar)
+    pose_xy = snatch_pose.xy_px.copy()
+    for name in ("l_wrist", "r_wrist"):
+        pose_xy[:, KP[name], 1] += R_BAR * np.sin(np.arange(len(pose_xy)) / 7.0)  # wrists that wander by a radius
+    run = tmp_path / "a"
+    run.mkdir()
+    arrays = {"pose_xy": pose_xy, "pose_conf": snatch_pose.conf, "shaft": lines_through(snatch_bar.xy_px)}
+    for i, pl in enumerate((a, b)):
+        arrays |= {f"plate{i}_xy": pl.xy_px, f"plate{i}_r": pl.radius_px, f"plate{i}_conf": pl.conf, f"plate{i}_aspect": pl.aspect}
+    np.savez(run / "tracks.npz", **arrays)
+    row = check.check(run / "tracks.npz", synth.FPS)
+    assert row["found"] == 1.0 and row["used"] > 0.5
+    assert np.median(row["shaft"]) < 0.1 < np.median(row["wrists"])  # the line holds the height; the wrists do not
+
+    np.savez(tmp_path / "tracks.npz", **{k: v for k, v in arrays.items() if k != "shaft"})  # tracked without a shaft map
+    assert check.check(tmp_path / "tracks.npz") is None
+    assert check.main([str(tmp_path), "--fps", str(synth.FPS), "--clips"]) == 0
+    text = capsys.readouterr().out
+    assert "1 runs" in text and "with the shaft line" in text and "from the wrists alone" in text
+    assert check.main([str(tmp_path / "missing")]) == 1

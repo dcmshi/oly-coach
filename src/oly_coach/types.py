@@ -25,6 +25,9 @@ SKELETON = [
     ("l_ankle", "l_heel"), ("l_ankle", "l_big_toe"), ("r_ankle", "r_heel"), ("r_ankle", "r_big_toe"),
 ]
 
+SHAFT_CONF = 0.45  # confidence of a bar position read from the shaft: above one carried by the hands (0.35),
+#                    below any plate detection (0.5 and up)
+
 LIFTS = ("back_squat", "front_squat", "snatch", "clean_and_jerk", "clean", "jerk")
 
 
@@ -45,6 +48,9 @@ class BarTrack:
     radius_px: np.ndarray  # (N,) semi-major axis of the plate's ellipse, used for metric scale
     conf: np.ndarray  # (N,)
     aspect: np.ndarray | None = None  # (N,) minor/major axis ratio; 1 = camera exactly side-on
+    ends_px: np.ndarray | None = None  # (N, 2, 2) the two tips of the bar, when both plates place it; NaN where unknown
+    shaft_px: np.ndarray | None = None  # (N, 5) the bar's shaft as found in the image: x, y of a point on it, its
+    #                                     direction (unit dx, dy) and a score; NaN where it was not found
 
     def __len__(self) -> int:
         return len(self.xy_px)

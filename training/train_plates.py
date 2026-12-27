@@ -51,16 +51,22 @@ class PlateNet(nn.Module):
         self.heat, self.wh, self.off = head(1), head(2), head(2)
         self.heat[-1].bias.data.fill_(-2.19)  # start from "no plate anywhere"
 
-    def forward(self, x: torch.Tensor):
-        c1 = self.l1(self.stem(x))  # 1/4
+    def trunk(self, x: torch.Tensor):
+        """Features at 1/4, 1/8, 1/16 and 1/32 of the input (shared with the shaft decoder of train_shaft.py)."""
+        c1 = self.l1(self.stem(x))
         c2 = self.l2(c1)
         c3 = self.l3(c2)
-        c4 = self.l4(c3)  # 1/32
+        return c1, c2, c3, self.l4(c3)
+
+    def decode(self, c1, c2, c3, c4):
         y = F.interpolate(self.u3(c4), size=c3.shape[-2:], mode="bilinear", align_corners=False)
         y = F.interpolate(self.u2(torch.cat([y, c3], 1)), size=c2.shape[-2:], mode="bilinear", align_corners=False)
         y = F.interpolate(self.u1(torch.cat([y, c2], 1)), size=c1.shape[-2:], mode="bilinear", align_corners=False)
         y = self.fuse(torch.cat([y, c1], 1))
         return torch.sigmoid(self.heat(y)), self.wh(y), self.off(y)
+
+    def forward(self, x: torch.Tensor):
+        return self.decode(*self.trunk(x))
 
 
 # ------------------------------------------------------------------------------- data
