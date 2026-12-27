@@ -26,3 +26,7 @@ experiments/*/bin/
 # optional 3D body-pose pass: its environment and downloaded code/weights
 tools/body3d/.venv/
 tools/body3d/home/
+
+# local secrets (OpenRouter key for --review); never committed
+.env
+.env.*

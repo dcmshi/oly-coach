@@ -23,7 +23,7 @@ DEFAULT_MODEL = "anthropic/claude-sonnet-5.6"
 KEY_ENV, MODEL_ENV = "OPENROUTER_API_KEY", "OLY_COACH_REVIEW_MODEL"
 
 SYSTEM = """You check the output of a program that analyses weightlifting videos (back squat, front squat, \
-snatch, clean, clean and jerk, jerk from the rack). You are given a contact sheet and the program's results.
+snatch, clean, clean and jerk, jerk from the rack, push press). You are given a contact sheet and the program's results.
 
 The contact sheet has two parts.
 - Top: video frames, one per event of each rep the program found, in time order. Each is labelled with the \
@@ -52,7 +52,7 @@ SCHEMA: dict[str, Any] = {
     "required": ["lift_seen", "lift_agrees", "reps", "missed_lifts", "missed_where", "concerns", "summary"],
     "properties": {
         "lift_seen": {"type": "string", "description": "the lift you see: back_squat, front_squat, snatch, clean, "
-                                                        "clean_and_jerk, jerk, or other/unclear"},
+                                                        "clean_and_jerk, jerk, push_press, or other/unclear"},
         "lift_agrees": {"type": "boolean", "description": "true if that matches the program's lift type"},
         "reps": {
             "type": "array",
@@ -111,7 +111,6 @@ def build_request(sheet: bytes, analysis: dict[str, Any], model: str) -> dict[st
     text = "The program's results:\n" + json.dumps(facts(analysis), indent=1)
     return {
         "model": model,
-        "temperature": 0,
         "messages": [
             {"role": "system", "content": SYSTEM},
             {"role": "user", "content": [{"type": "text", "text": text},
@@ -161,11 +160,27 @@ def load_run(out: Path) -> tuple[bytes, dict[str, Any]]:
     return sheet.read_bytes(), json.loads(results.read_text(encoding="utf-8"))
 
 
+ENV_FILE = ".env"  # looked for in the folder the command is run from
+
+
+def key_from_file(path: str | Path | None = None) -> str | None:
+    """The key from a `KEY=value` line of a .env file in the working folder, if there is one. Never printed."""
+    try:
+        lines = Path(path or ENV_FILE).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        name, _, value = line.partition("=")
+        if name.strip().removeprefix("export ").strip() == KEY_ENV and value.strip():
+            return value.strip().strip("'\"")
+    return None
+
+
 def review_run(out: Path, model: str | None = None, key: str | None = None, post: Post | None = None) -> Path:
     """Review the run in folder `out` (needs keyframes.jpg and analysis.json); writes review.json and review.md."""
-    key = key or os.environ.get(KEY_ENV)
+    key = key or os.environ.get(KEY_ENV) or key_from_file()
     if not key:
-        raise ReviewError(f"set {KEY_ENV} to use --review")
+        raise ReviewError(f"set {KEY_ENV}, in the environment or in a .env file in the folder you run from, to use --review")
     model = model or os.environ.get(MODEL_ENV) or DEFAULT_MODEL
     sheet, analysis = load_run(out)
     verdict, usage = ask(sheet, analysis, model, key, post)

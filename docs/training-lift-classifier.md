@@ -59,7 +59,9 @@ This table is not the same as the one `analyze` uses:
 - `press` and `pull` are classes here, but there is no analysis for them (see
   [When the model is used](#when-the-model-is-used) for what happens when the classifier answers with
   one).
-- A push press is a `jerk` here, as it is for `analyze`. From the pose alone the two look the same.
+- A push press is a `jerk` here, though `analyze` has a separate analysis for it. The two share the dip and
+  drive, and the features say little about what follows it. When the classifier answers `jerk`, the knees
+  after the drive decide which of the two it is (`segment.pressed_out`), so no retraining is needed.
 - Overhead squats and snatch balances are left out of training and listed with the unlabelled clips.
 
 Check the class counts the script prints, and rename or move clips whose label would be wrong before
@@ -185,7 +187,7 @@ What happens with its answer:
 | answer | `analyze` | `batch` |
 |---|---|---|
 | Probability below 0.6 | The rules decide. The console line says `classifier unsure: ...` | The same |
-| One of `snatch`, `clean`, `clean_and_jerk`, `jerk`, `front_squat`, `back_squat` | That analysis is run. The report gets the note `Lift type from the pose classifier: <lift> (<probability>).` | The same. The index shows `<lift> (classifier, <probability>)` |
+| One of `snatch`, `clean`, `clean_and_jerk`, `jerk`, `front_squat`, `back_squat` | That analysis is run, or the push press analysis for a `jerk` whose knees stay straight after the drive. The report gets the note `Lift type from the pose classifier: <lift> (<probability>).` | The same. The index shows `<lift> (classifier, <probability>)` |
 | `press` or `pull` | The rules decide. The report gets the note `The pose classifier reads this as a ...` | The clip is skipped: `skipped: no analysis for this exercise yet` |
 | No answer (pose too sparse) | The rules decide | The same |
 

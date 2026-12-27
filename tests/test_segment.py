@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from oly_coach import segment
+from oly_coach.types import KP, BarTrack, PoseTrack
 
 from . import synth
 
@@ -262,7 +263,8 @@ CASES = {
     "clean_and_jerk": (synth.clean_and_jerk, synth.pose_for_pull),
     "back_squat": (synth.squats, lambda b: synth.pose_for_rack(b, rack="back")),
     "front_squat": (synth.squats, lambda b: synth.pose_for_rack(b, rack="front")),
-    "jerk": (synth.jerks, lambda b: synth.pose_for_rack(b, rack="front")),
+    "jerk": (synth.jerks, synth.pose_for_jerk),
+    "push_press": (synth.push_presses, lambda b: synth.pose_for_rack(b, rack="front")),
 }
 
 
@@ -279,6 +281,33 @@ def test_classify_lift_with_pose(lift):
 def test_classify_lift_without_pose(lift):
     got, reason = segment.classify_lift(synth.kin(CASES[lift][0]()))
     assert got == lift and reason
+
+
+def test_a_complex_that_opens_with_a_clean_alone_is_a_clean_and_jerk():
+    (x1, y1), (x2, y2) = synth.metric(synth.repeat_from_floor(synth.clean(), 1)), synth.metric(synth.clean_and_jerk())
+    bar = synth.to_track(np.concatenate([x1, x2]), np.concatenate([y1, y2]))
+    pose = synth.pose_for_pull(bar)
+    k = synth.kin(bar, pose)
+    assert ["jerk_end" in r.events for r in segment.pull_reps(k, pose=pose)] == [False, True]
+    assert segment.classify_lift(k, pose)[0] == "clean_and_jerk"
+
+
+def test_push_press_without_pose_falls_back_to_jerk():
+    got, reason = segment.classify_lift(synth.kin(synth.push_presses()))
+    assert got == "jerk" and "a push press cannot be told from a jerk" in reason
+
+
+def test_a_jerk_is_caught_on_bent_knees_and_a_push_press_is_not():
+    for build, build_pose, pressed in ((synth.jerks, synth.pose_for_jerk, False),
+                                       (synth.push_presses, lambda b: synth.pose_for_rack(b, rack="front"), True)):
+        bar = build(reps=3)
+        pose = build_pose(bar)
+        reps = segment.jerk_reps(synth.kin(bar, pose), pose)
+        assert len(reps) == 3 and segment.pressed_out(pose, reps) is pressed
+        blind = PoseTrack(pose.xy_px, pose.conf.copy())
+        blind.conf[:, [KP["l_knee"], KP["r_knee"]]] = 0.0
+        assert segment.pressed_out(blind, reps) is None  # knees never seen
+    assert segment.pressed_out(pose, []) is None
 
 
 def test_front_squat_without_pose_falls_back_to_back_squat():
@@ -460,6 +489,23 @@ def test_presses_brought_straight_back_to_the_shoulders_are_each_a_rep():
         assert k.y[r.end] - k.y[r.start] == pytest.approx(0.55, abs=0.05)  # ends at the top, not back on the shoulders
 
 
+def test_a_wrist_misplaced_for_one_frame_does_not_cost_a_jerk():
+    """The hands are above the head at the end of the jerk, whatever one frame of the keypoints says."""
+    bar = synth.jerks(reps=2)
+    pose = synth.pose_for_jerk(bar)
+    k = synth.kin(bar, pose)
+    first, second = segment.jerk_reps(k, pose)
+    wrist = KP[f"{pose.side()}_wrist"]
+    for frame, where in ((second.events["jerk_end"], "hip"), (first.events["jerk_dip_start"], "knee")):
+        glitch = PoseTrack(pose.xy_px.copy(), pose.conf)
+        glitch.xy_px[frame, wrist] = pose.xy_px[frame, KP[f"l_{where}"]]
+        assert [r.events for r in segment.jerk_reps(k, glitch)] == [first.events, second.events]
+    low = PoseTrack(pose.xy_px.copy(), pose.conf)  # hands that stay down are still no jerk
+    end = second.events["jerk_end"]
+    low.xy_px[end - 10: end + 11, wrist] = pose.xy_px[end - 10: end + 11, KP["l_hip"]]
+    assert len(segment.jerk_reps(k, low)) == 1
+
+
 def test_a_jump_in_the_track_is_not_a_pull():
     """Plates hidden, the track hops from the bar on the floor to the hands of a lifter standing beside it."""
     bar, _ = synth.snatch()
@@ -469,3 +515,72 @@ def test_a_jump_in_the_track_is_not_a_pull():
     reps = segment.pull_reps(k)
     assert len(reps) == 1 and reps[0].start > len(hop)
     assert k.vy[: len(hop)].max() > segment.MAX_PULL_SPEED
+
+
+# ---------------------------------- a squat, or something else that goes down and up
+
+
+def with_a_walk(bar, pose, first: bool = False):
+    """The same clip with the lifter also walking to the rack (`first`) or away to the camera, hands empty.
+
+    No plate is in sight then, so the bar track follows the hands: from hanging by the hips it swings
+    down as a stride bends the knees, and comes up again.
+    """
+    t = np.arange(0, 3.5, 1 / FPS)
+    hands = synth._curve([(0, -0.45), (0.5, -0.45), (1.5, -1.0), (2.5, -0.45), (3.5, -0.45)], t)
+    walk = synth.to_track(np.zeros_like(t), hands, origin=tuple(bar.xy_px[0]))
+    ankle = tuple(pose.point("l_ankle")[0])
+    stride = synth.make_pose(walk.xy_px, ankle, crouch=synth._curve([(0, 0), (0.5, 0), (1.5, 0.45), (2.5, 0), (3.5, 0)], t))
+    parts = [(walk, stride), (bar, pose)] if first else [(bar, pose), (walk, stride)]
+    xy = np.concatenate([b.xy_px for b, _ in parts])
+    return (BarTrack(xy, np.full(len(xy), synth.R_PX), np.ones(len(xy))),
+            PoseTrack(np.concatenate([p.xy_px for _, p in parts]), np.concatenate([p.conf for _, p in parts])))
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["to the rack", "to the camera"])
+@pytest.mark.parametrize("lift", ["jerk", "push_press", "front_squat", "back_squat"])
+def test_walking_with_empty_hands_is_not_a_squat(lift, first):
+    build, build_pose = CASES[lift]
+    plain = build(reps=2)
+    bar, pose = with_a_walk(plain, build_pose(plain), first=first)
+    k = synth.kin(bar, pose)
+    lifts = 2 if "squat" in lift else 0
+    assert len(segment.squat_reps(k, pose=pose)) == lifts + 1  # by the bar and the knees alone the walk passes for one
+    assert segment.classify_lift(k, pose)[0] == lift
+
+
+def test_a_walk_and_nothing_else_is_not_identified():
+    still = synth.to_track(np.zeros(60), np.zeros(60), origin=(400.0, 300.0))
+    bar, pose = with_a_walk(still, synth.pose_for_rack(still))
+    got, reason = segment.classify_lift(synth.kin(bar, pose), pose)
+    assert got == "back_squat" and "could not identify" in reason
+
+
+@pytest.mark.parametrize("dip", [0.30, 0.36])
+def test_a_dip_as_deep_as_a_shallow_squat_is_still_a_jerk(dip):
+    """What a real dip of some 20 cm comes to when the scale is too large."""
+    bar = synth.jerks(reps=2, dip=dip, dip_s=0.5)
+    pose = synth.pose_for_jerk(bar)
+    assert segment.classify_lift(synth.kin(bar, pose), pose)[0] == "jerk"
+
+
+def test_a_deep_rehearsed_dip_does_not_make_a_jerk_a_squat():
+    """Down and up with the bar on the shoulders throughout, which is a squat but for the jerk that follows it."""
+    x, y = synth.metric(synth.jerks())
+    t = np.arange(0, 3.0, 1 / FPS)
+    rehearsal = synth._curve([(0, 0), (1.0, 0), (1.6, -0.36), (2.2, 0), (3.0, 0)], t)
+    bar = synth.to_track(np.concatenate([0 * t, x]), np.concatenate([rehearsal, y]), origin=(400.0, 600.0))
+    pose = synth.pose_for_jerk(bar)
+    k = synth.kin(bar, pose)
+    assert not all(segment._hands_hang(pose, r) for r in segment.squat_reps(k, pose=pose))
+    assert segment.classify_lift(k, pose)[0] == "jerk"
+
+
+@pytest.mark.parametrize("rack", ["back", "front"])
+def test_a_squat_with_the_hands_hidden_at_the_bottom_is_still_a_squat(rack):
+    """The plate often covers the near hand in the hole."""
+    bar = synth.squats(reps=2)
+    pose = synth.pose_for_rack(bar, rack=rack)
+    low = synth.metric(bar)[1] < -0.3
+    pose.conf[np.ix_(low, [KP["l_wrist"], KP["r_wrist"]])] = 0.0
+    assert segment.classify_lift(synth.kin(bar, pose), pose)[0] == f"{rack}_squat"

@@ -140,6 +140,17 @@ def jerks(
     return to_track(x, y, origin=(400.0, 600.0))
 
 
+def push_presses(reps: int = 1, dip: float = 0.17, top: float = 0.55) -> BarTrack:
+    """Push presses from the rack: dip, drive, straight on to lockout at `top`, back to the shoulders."""
+    period = 3.2
+    t = np.arange(0, 1.5 + reps * period, 1 / FPS)
+    knots = [(0.0, 0.0), (1.0, 0.0)]
+    for i in range(reps):
+        t0 = 1.0 + i * period
+        knots += [(t0 + 0.35, -dip), (t0 + 0.6, 0.20), (t0 + 1.0, top), (t0 + 1.6, top), (t0 + 2.4, 0.0), (t0 + period, 0.0)]
+    return to_track(np.zeros_like(t), _curve([*knots, (t[-1] + 1, 0.0)], t), origin=(400.0, 600.0))
+
+
 # ------------------------------------------------------------------------------ squats
 
 
@@ -293,6 +304,24 @@ def pose_for_rack(bar: BarTrack, facing: int = 1, rack: str = "back", crouch_max
     ankle = (x0 - facing * 0.08 * s / SCALE, y0 + shoulder_above_ankle / SCALE)
     offset = (0.25 * s, -0.05 * s) if rack == "front" else (-0.05 * s, -0.25 * s)
     return make_pose(bar.xy_px, ankle, facing=facing, crouch=crouch, torso_lean=torso_lean, elbow_offset=offset, **kw)
+
+
+def pose_for_jerk(bar: BarTrack, stand: float = 0.60) -> PoseTrack:
+    """Lifter for `jerks`: as `pose_for_rack`, but dropping under the bar after each drive.
+
+    From the bar passing 0.25 m on the way up until it is at `stand`, the arms are straight and the
+    knees bent by whatever the bar is short of its height with the lifter standing.
+    """
+    _, y = metric(bar)
+    crouch = np.clip(-y / 0.63, 0, 1)
+    under = False
+    for i in range(1, len(y)):
+        under = (under or y[i - 1] < 0.25 <= y[i]) and y[i] < stand - 0.01
+        if under:
+            crouch[i] = (stand - y[i]) / 0.63
+    x0, y0 = bar.xy_px[0]
+    ankle = (x0 - 0.08 / SCALE, y0 + (SHIN + THIGH + TORSO * np.cos(np.radians(10))) / SCALE)
+    return make_pose(bar.xy_px, ankle, crouch=crouch, elbow_offset=(0.25, -0.05))
 
 
 # ---------------------------------------------------------------------- frames and video

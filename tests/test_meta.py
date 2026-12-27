@@ -117,7 +117,7 @@ def test_the_word_reset_is_not_a_set_number():
         ("clean  +  jerk", "clean_and_jerk"),
         ("jerk", "jerk"),
         ("split jerk", "jerk"),
-        ("push press", "jerk"),
+        ("push press", "push_press"),
         ("front squat", "front_squat"),
         ("pause front squat", "front_squat"),
         ("back squat", "back_squat"),

@@ -187,3 +187,47 @@ def test_log_scene_with_pose_and_no_frames(squat_clip, tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="no frames"):
         scene3d.log_scene(path, tmp_path / "none.rrd", res, short, every=6)
     assert video.probe(path).n_frames == len(centres)
+
+
+# ---------------------------------------------------------------- the viewer's panels
+
+
+def test_coaching_now_follows_the_reps(scene):
+    _, _, _, res, _ = scene
+    notes = scene3d.coaching_now(res)
+    rep = res.analysis.reps[0]
+    assert [f for f, _ in notes] == [0, rep.start]
+    assert "1 rep found" in notes[0][1] and notes[1][1].startswith("# Rep 1 of 1")
+    assert "| metric |" not in notes[1][1] and "**good**" in notes[1][1]  # findings only; the numbers are in the report
+    res.analysis.reps.clear()
+    assert len(scene3d.coaching_now(res)) == 1 and "No complete rep" in scene3d.coaching_now(res)[0][1]
+
+
+def test_layout_puts_clip_cloud_and_body_side_by_side_with_the_coaching():
+    rrb = pytest.importorskip("rerun.blueprint")
+    assert scene3d.layout(rrb, body=True, coaching=True) is not None
+    assert scene3d.layout(rrb, body=False, coaching=False) is not None
+    names = {b for bone in scene3d.BODY_BONES for b in bone}
+    assert names <= set(scene3d.BODY_NAMES) and "head" not in names  # the head hangs off the shoulders' midpoint
+
+
+def test_log_scene_with_a_body_model_and_tracking_drawn_on_the_clip(squat_clip, tmp_path, monkeypatch):
+    pytest.importorskip("rerun")
+    from oly_coach.body3d import NAMES, Body3D
+
+    path, centres = squat_clip
+    n = len(centres)
+    bar = BarTrack(centres.copy(), np.full(n, 40.0), np.ones(n), np.ones(n),
+                   ends_px=np.stack([centres - np.array([60, 0]), centres + np.array([60, 0])], axis=1))
+    bar.conf[10:20] = 0.45  # placed on the shaft
+    bar.ends_px[30:40] = np.nan
+    bar.xy_px[50:55] = np.nan
+    pose = synth.pose_for_rack(BarTrack(centres.copy(), bar.radius_px, np.ones(n)), body_scale=0.8)
+    res = analyse(BarTrack(centres.copy(), bar.radius_px, np.ones(n), np.ones(n)), 30.0, pose)
+    joints = np.random.default_rng(0).normal(0, 0.3, (40, len(NAMES), 3)) + np.array([0, 0, 3])
+    joints[5, 3] = np.nan  # one joint the model did not give
+    body = Body3D(np.arange(20, 60), joints, np.array([0.0, -1.0, 0.0]))
+    monkeypatch.setattr(scene3d, "DepthEstimator", FlatWall)
+    plain = scene3d.log_scene(path, tmp_path / "plain.rrd", res, bar, pose, every=6)
+    full = scene3d.log_scene(path, tmp_path / "full.rrd", res, bar, pose, every=6, body3d=body, title="clip.mp4")
+    assert full.stat().st_size > plain.stat().st_size  # the body model is in it

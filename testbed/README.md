@@ -42,7 +42,7 @@ This scans the folder (recursively) and writes `testbed/manifest.json`, one entr
 - `lift` is guessed from the file name (`oly_coach.meta.parse_name`). **Check it.** It is `null`
   when the name says nothing (camera file names) or names an exercise with no analysis yet (pulls,
   extensions, presses); the entry's `notes` says which. Valid values: `snatch`, `clean`,
-  `clean_and_jerk`, `jerk`, `back_squat`, `front_squat`, or `null` to leave the clip out of the
+  `clean_and_jerk`, `jerk`, `push_press`, `back_squat`, `front_squat`, or `null` to leave the clip out of the
   lift-type score.
 - `reps` is left `null`. **Watch the clip and fill it in.** Count completed reps of the lift, the way
   you would in a training log; a missed attempt that left the floor is your call, but say so in
@@ -183,5 +183,10 @@ uv run python testbed/check_scale.py runs/session --height-cm 175
   are long enough to fit.
 - **Height.** The lifter's standing height in pixels times the run's scale, over their height in
   shoes. A ratio below 1 means the plate that set the scale is nearer the camera than the lifter is.
+
+- **Reach.** In a snatch or a clean and jerk the bar travels from the floor to arm's length overhead,
+  and how high that is follows from the lifter's height. The travel the run measured is divided by
+  what the height allows. This needs no keypoint to be right, only the bar track and the scale, so it
+  is the check to trust most. The reach factors are rough, good to about 3%.
 
 `--clips` adds one line per clip. Rerun it after any change to how the bar's scale is set.

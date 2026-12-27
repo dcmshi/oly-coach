@@ -1,7 +1,7 @@
 # oly-coach
 
 Track the lifter and the barbell in a single phone video and get automatic technique feedback for
-**back squat, front squat, snatch, clean, jerk and clean & jerk**: bar path, bar speed, rep and phase
+**back squat, front squat, snatch, clean, jerk, push press and clean & jerk**: bar path, bar speed, rep and phase
 detection, rule-based coaching notes with their sources, an annotated video, and a 3D point-cloud
 scene you can orbit and scrub.
 
@@ -13,7 +13,7 @@ have only been tried on a small amount of real footage; see [Known limits](#know
 ```
 uv sync
 uv run oly-coach analyze path/to/lift.mp4                 # report, plot, overlay video
-uv run oly-coach analyze path/to/lift.mp4 --cloud --show  # also the 3D scene, opened in Rerun
+uv run oly-coach analyze path/to/lift.mp4 --cloud --show  # also the viewer: clip, 3D scene and coaching side by side
 uv run oly-coach batch path/to/folder                     # every video under a folder, plus an index
 ```
 
@@ -30,7 +30,7 @@ Outputs go to `runs/<video name>/`:
 | `bar_path.png` | bar path per rep and vertical bar speed over time |
 | `keyframes.jpg` | the frame at each rep's events plus the bar height trace, for checking the reps by eye |
 | `overlay.mp4` | skeleton, plate, and bar path coloured by speed |
-| `scene.rrd` | metric point cloud + 3D skeleton + 3D bar path; open with `uv run rerun scene.rrd` |
+| `scene.rrd` | the viewer recording: clip, point cloud, 3D skeleton, body model and coaching side by side; open with `uv run oly-coach view runs/<video name>` |
 
 Useful flags: `--lift snatch` (skip auto-detection), `--height-cm 175` (lifter height, improves body
 measurements when the camera is not side-on), `--device cpu`, `--retrack`, `--classical` (ignore a
@@ -47,6 +47,7 @@ angles, are in [docs/filming.md](docs/filming.md).
 |---|---|
 | [Getting started](docs/getting-started.md) | From a fresh clone to a checked session, in order: install, film, analyse, check the result, batch, optional passes |
 | [Usage](docs/usage.md) | Install, `analyze` and `batch` with every flag, outputs, file-name metadata, opening the 3D scene |
+| [Web UI](docs/web-ui.md) | `oly-coach serve`: browse sessions and clips in the browser, with video, 3D figure, charts and coaching in step |
 | [Filming](docs/filming.md) | How to film a lift, and what degrades at oblique angles |
 | [How it works](docs/how-it-works.md) | The pipeline stage by stage |
 | [Metrics and findings](docs/metrics.md) | Every metric and finding, with thresholds and sources |
@@ -63,7 +64,7 @@ angles, are in [docs/filming.md](docs/filming.md).
 | Scale | the plate's semi-major axis is 225 mm at any camera angle |
 | View angle | from the plate's shape and, when both plates are tracked, from how far apart they appear |
 | Segmentation | reps and events (lift-off, peak speed, peak height, catch, recovery; jerk dip and drive; squat bottom) from bar height and speed, checked against the pose (knee bend for squats, hand position for pulls and jerks) |
-| Lift type | `--lift`, else the file name, else an experimental learned classifier on the pose (only if you have trained one), else rules: where the bar starts, whether it ends overhead, whether it pauses at the shoulders, elbow position for front vs back squat |
+| Lift type | `--lift`, else the file name, else an experimental learned classifier on the pose (only if you have trained one), else rules: where the bar starts, whether it ends overhead, whether it pauses at the shoulders, elbow position for front vs back squat, knees after the drive for push press vs jerk |
 | Feedback | rules on computed kinematics, compared with published elite values where they exist |
 | 3D | Depth Anything 3 (Apache-2.0 ONNX) per frame; one focal length per clip, background-aligned scale, absolute scale from the plate; viewed in Rerun |
 
@@ -95,6 +96,8 @@ snatch (Thiele et al. 2024).
 - Early arm bend, hips rising early, jumping forward, bar drift in the squat: coaching convention
 - Clean: no verified norms were found. The published bar-path and speed values are snatch values, so
   for a clean the same measurements are reported as observations, not judged
+- Push press: no verified norms were found either. Its dip and drive are measured like a jerk's and shown
+  beside the jerk values, not judged
 
 Bar path type (Cunanan types 1-3) is reported and never penalised: elite lifters use all of them.
 
@@ -132,7 +135,9 @@ Bar path type (Cunanan types 1-3) is reported and never penalised: elite lifters
 5. Optional LLM pass that phrases the computed findings as coaching cues. Published results say
    LLMs coach well from computed metrics and poorly from raw video, so it would only see the JSON.
 6. Check the optional 3D body pass (`--body3d`) and plate gap filling (`--fill-gaps`) on more
-   footage, and on lifts with a bar against a reference.
+   footage, and on lifts with a bar against a reference. No open dataset with loaded barbell lifts,
+   video and optical motion capture was found. To do: ask the authors of SU-EMD (barbell squat and
+   deadlift with Vicon and multi-view video; available on request) for access.
 
 ## Development
 

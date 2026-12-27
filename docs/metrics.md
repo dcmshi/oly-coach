@@ -41,6 +41,7 @@ Each finding carries one of these source strings.
 | `CONVENTION` | coaching convention, not a published threshold |
 | `IPF` | IPF depth rule |
 | `NO_CLEAN_NORM` | no verified clean-specific norm; snatch values are not applied |
+| `NO_PRESS_NORM` | no verified push press norm; the jerk value is for comparison only |
 
 `press_out` uses the literal string "IWF rule". For a clean, `trajectory_type` uses "classification
 from Cunanan et al. 2020 (elite snatch bar paths); no clean norm".
@@ -176,6 +177,51 @@ whether a dip and drive is a jerk at all.
 | `jerk_slow_reversal` | warn | `jerk_braking_time_s` > 0.22 | optimal about 0.14 s; flagged above 0.22 | GRABE | |
 | `jerk_weak_drive` | warn | `jerk_peak_velocity_mps` < 1.4 | at least 1.4 m/s | GRABE | |
 | `jerk_drive` | good | `jerk_peak_velocity_mps` ≥ 1.4 | at least 1.4 m/s | GRABE | |
+
+## Push press
+
+Produced by `_push_press`, from the same events as the jerk (the rep finder is the same, so they are
+called `jerk_...` here too). The metrics are the jerk's, under the same keys, without
+`jerk_drop_to_catch_m`: a push press is pressed to the top, not dropped under, so there is no catch to
+measure.
+
+Nothing is judged. The published dip and drive values are for the jerk, and no verified ones for the push
+press were found, so each number is an `info` finding with the jerk's value beside it for comparison. There
+are no findings about a split, foot movement or a catch.
+
+| code | severity | condition | threshold text | source | notes |
+|---|---|---|---|---|---|
+| `press_dip` | info | always | jerk: elite about 10% | NO_PRESS_NORM | pose |
+| `press_dip_forward` | info | always | jerk: elite about 0.017 m | NO_PRESS_NORM | H |
+| `press_reversal` | info | always | jerk: optimal about 0.14 s | NO_PRESS_NORM | |
+| `press_drive` | info | always | jerk: at least 1.4 m/s | NO_PRESS_NORM | |
+
+An attempt that is not locked out is still counted as a rep, and the report does not say it was missed.
+
+## Failed attempts
+
+Applies to the snatch, the jerk, the clean and jerk and the push press, in clips with three or more
+such lifts. Produced by `_missed_lockouts`.
+
+An attempt is marked `failed` when both of these hold at the frame the lift should end on:
+
+- neither elbow reads 160° or more in the image (median over seven frames). One arm often reads bent
+  when it points towards the camera, so one bent arm is not enough;
+- the bar is at least 8 cm below the median height the clip's other reps were held at.
+
+| key | unit | meaning |
+|---|---|---|
+| `lockout_elbow_deg` | deg | The straighter elbow's angle there. Only on failed attempts |
+
+| code | severity | when | threshold | source |
+|---|---|---|---|---|
+| `missed_lockout` | fault | as above | an elbow at 160° or more | CONVENTION |
+
+A failed attempt stays in the report and on the keyframe sheet, headed `Rep N (failed attempt)`, with
+`"failed": true` in `analysis.json`. It is left out of `Reps found` and shown apart in the batch
+index (`4 + 1 failed`). With fewer than three lifts there is nothing to compare the bar's height
+with, and nothing is failed. Lifts missed in other ways (dropped in front, not stood up) are not
+detected. The two thresholds come from one lifter's footage: one miss in 185 lifts.
 
 ## Back squat and front squat
 

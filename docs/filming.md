@@ -91,7 +91,7 @@ Rep detection looks for the bar at rest:
   recording before the lifter pulls, and keep recording until they stand still with the bar.
 - Squat: a rep runs from where the descent begins to where the ascent ends, so the lifter should stand
   still briefly before and after.
-- Jerk from the rack: the bar must start at the shoulders and end overhead and still. The whole clip is
+- Jerk or push press from the rack: the bar must start at the shoulders and end overhead and still. The whole clip is
   scanned, so walking the bar out of the rack first is fine.
 
 ## What degrades at oblique angles
@@ -117,7 +117,7 @@ Findings that depend on horizontal bar or foot travel are removed from the repor
 |---|
 | `trajectory_type`, `bar_sweep`, `bar_away_off_floor`, `bar_loop_forward`, `caught_forward`, `small_loop` |
 | `bar_path`, `bar_path_drift` |
-| `jerk_dip_forward` |
+| `jerk_dip_forward`, `press_dip_forward` |
 | `jump_forward`, `jump_back` |
 
 The underlying metrics (for example `rearward_sweep_m`, `net_horizontal_m`) are still listed in the

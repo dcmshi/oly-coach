@@ -228,3 +228,16 @@ def test_report_states_the_filter_and_its_cutoff():
     assert d["filter"]["residual_analysis_cutoff_hz"] is None or 1.0 <= d["filter"]["residual_analysis_cutoff_hz"] <= 24.0
     json.dumps(d)  # still serialisable
     assert "**Filter:** 4th-order zero-lag Butterworth low-pass at 6 Hz on the bar path (60 fps video)" in report.to_markdown(res)
+
+
+def test_report_says_when_the_scale_came_from_the_lifters_height(snatch_bar, snatch_pose):
+    from oly_coach.types import BarTrack
+
+    bar = BarTrack(snatch_bar.xy_px, snatch_bar.radius_px, snatch_bar.conf, snatch_bar.aspect, at_lifter=True)
+    res = analyse(bar, synth.FPS, snatch_pose, lift="snatch", height_m=1.80)
+    text = report.to_markdown(res)
+    assert "mm per pixel (from the lifter's height; the 450 mm plate alone gives 4.50)" in text
+    assert "(bar and body measurements are scaled to it, not to the plate)" in text
+    d = report.to_dict(res)
+    assert d["scale_source"] == "height" and d["plate_m_per_px"] == pytest.approx(0.0045)
+    assert report.to_dict(analyse(snatch_bar, synth.FPS, snatch_pose, lift="snatch"))["scale_source"] == "plate"

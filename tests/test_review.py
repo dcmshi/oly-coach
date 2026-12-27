@@ -47,7 +47,7 @@ class Fake:
 
 def test_request_carries_the_sheet_the_events_and_a_strict_schema():
     req = review.build_request(b"sheet-bytes", ANALYSIS, "some/model")
-    assert req["model"] == "some/model" and req["temperature"] == 0
+    assert req["model"] == "some/model" and "temperature" not in req  # current models refuse sampling settings
     assert req["response_format"]["json_schema"]["strict"] is True
     assert req["provider"] == {"require_parameters": True}
     text, image = req["messages"][1]["content"]
@@ -177,3 +177,15 @@ def test_failed_review_is_reported_not_raised(run_dir, monkeypatch, capsys):
     monkeypatch.delenv(review.KEY_ENV, raising=False)
     assert cli.main(["review", str(run_dir)]) == 1
     assert "review skipped: set OPENROUTER_API_KEY" in capsys.readouterr().out
+
+
+def test_key_from_a_dot_env_file(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    assert review.key_from_file(env) is None  # no file
+    env.write_text("# comment\nOTHER=1\nOPENROUTER_API_KEY=\n", encoding="utf-8")
+    assert review.key_from_file(env) is None  # left empty
+    env.write_text("OTHER=1\nexport OPENROUTER_API_KEY = 'sk-or-abc' \n", encoding="utf-8")
+    assert review.key_from_file(env) == "sk-or-abc"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(review, "ENV_FILE", ".env")
+    assert review.key_from_file() == "sk-or-abc"  # looked for in the folder the command is run from

@@ -133,6 +133,27 @@ def test_fuse_puts_the_bar_on_the_shaft_where_no_plate_is_seen_and_the_wrists_ar
     assert fused.shaft_px is a.shaft_px
 
 
+def test_fuse_puts_the_bar_on_the_shaft_where_neither_plates_nor_wrists_are_seen(snatch_bar, snatch_pose):
+    """Someone walks in front: no plates, no lifter, but the shaft shows past them."""
+    a, b = two_plates(snatch_bar)
+    gap = slice(50, 95)  # the middle of the pull
+    for pl in (a, b):
+        pl.xy_px[gap], pl.conf[gap] = np.nan, 0.0
+    pose = PoseTrack(snatch_pose.xy_px, snatch_pose.conf.copy())
+    pose.conf[gap] = 0.0
+    a.shaft_px = lines_through(snatch_bar.xy_px)
+    a.shaft_px[70:75] = np.nan
+    fused = fuse_with_hands([a, b], pose, fps=synth.FPS)
+    shown = np.r_[50:70, 75:95]
+    assert np.allclose(fused.conf[shown], SHAFT_CONF) and np.isfinite(fused.xy_px[shown]).all()
+    assert np.abs(fused.xy_px[shown, 1] - snatch_bar.xy_px[shown, 1]).max() < 0.1 * R_BAR
+    assert np.isnan(fused.xy_px[70:75]).all() and (fused.conf[70:75] == 0).all()  # nothing to go on: left empty
+    for pl in (a, b):  # nothing after the gap to bridge it to: the line alone does not place the bar
+        pl.xy_px[95:], pl.conf[95:] = np.nan, 0.0
+    pose.conf[95:] = 0.0
+    assert np.isnan(fuse_with_hands([a, b], pose, fps=synth.FPS).xy_px[52:]).all()  # the hands reach two frames in
+
+
 def test_fuse_ignores_a_shaft_line_far_from_the_hands_and_frames_with_none(snatch_bar, snatch_pose):
     a, b = two_plates(snatch_bar)
     gap = slice(60, 90)

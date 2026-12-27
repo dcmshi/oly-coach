@@ -10,14 +10,23 @@ differ from marker-based ones by roughly 10-15 degrees in the snatch
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
 
 from . import segment
-from .kinematics import PLATE_DIAMETER_M, BarKinematics, JointAngles, bar_kinematics, facing_direction, joint_angles
-from .signal import fill_gaps, smooth
+from .kinematics import (
+    PLATE_DIAMETER_M,
+    BarKinematics,
+    JointAngles,
+    bar_kinematics,
+    facing_direction,
+    joint_angles,
+    metres_per_pixel,
+)
+from .signal import angle_deg, fill_gaps, smooth
 from .types import BarTrack, Finding, LiftAnalysis, PoseTrack, RepAnalysis
 
 if TYPE_CHECKING:
@@ -31,6 +40,7 @@ CONVENTION = "coaching convention, not a published threshold"
 IPF = "IPF depth rule"
 UNJUDGED = "not judged for the clean"
 NO_CLEAN_NORM = "no verified clean-specific norm; snatch values are not applied"
+NO_PRESS_NORM = "no verified push press norm; the jerk value is for comparison only"
 
 
 @dataclass
@@ -40,10 +50,11 @@ class Result:
     angles: JointAngles | None
     stature_m: float | None
     stature_given: bool = False  # True: stature_m is the height the user passed, not the plate-scale estimate
+    plate_m_per_px: float | None = None  # the plate's own scale, when the scale in use came from the lifter's height
 
 
 HORIZONTAL = {"bar_away_off_floor", "bar_loop_forward", "caught_forward", "small_loop", "bar_path_drift",
-              "jerk_dip_forward", "jump_forward", "jump_back", "bar_sweep", "bar_path", "trajectory_type"}
+              "jerk_dip_forward", "press_dip_forward", "jump_forward", "jump_back", "bar_sweep", "bar_path", "trajectory_type"}
 
 
 def analyse(
@@ -59,7 +70,16 @@ def analyse(
     nearer the lens than the lifter is. `body3d` is the optional 3D body pass: where it
     has joints, leg and trunk angles are read from them instead of from the image."""
     facing = facing_direction(pose) if pose is not None else 1
-    k = bar_kinematics(bar, fps, facing=facing)
+    # With the lifter's height known and the bar track brought to their depth, the scale is set by
+    # their standing height in the image: a body is some 400 px tall where a plate's radius is a
+    # few dozen. A track that still follows one plate at its own depth keeps that plate's scale.
+    from_height = None
+    if pose is not None and height_m and bar.at_lifter:
+        from .trackers.barbell import stature_px as _stature_px
+
+        from_height = height_m / _stature_px(pose)
+    k = bar_kinematics(bar, fps, facing=facing, m_per_px=from_height)
+    plate_scale = metres_per_pixel(bar)
     angles = joint_angles(pose, fps, facing) if pose is not None else None
     solid = None
     if body3d is not None and angles is not None:
@@ -72,7 +92,7 @@ def analyse(
     if pose is not None:
         from .trackers.barbell import stature_px
 
-        stature = stature_px(pose) * k.m_per_px
+        stature = stature_px(pose) * plate_scale  # what the plate's size alone says
         if height_m:
             body_scale = height_m / stature_px(pose)
 
@@ -107,6 +127,13 @@ def analyse(
         )
     given = bool(height_m) and stature is not None
     if given:
+        if from_height and not 0.8 <= stature / height_m <= 1.2:
+            notes.append(
+                f"Scale check: distances and speeds are scaled to the height given ({height_m:.2f} m), but the plate's "
+                f"size alone would make the lifter {stature:.2f} m tall. Either the tracked ring is not a "
+                f"{PLATE_DIAMETER_M * 1000:.0f} mm plate, or the plate is much nearer the camera than the lifter is, "
+                "or the height or the pose is wrong. Check the overlay."
+            )
         stature = height_m
     elif stature is not None and not 1.45 <= stature <= 2.05:
         notes.append(
@@ -126,6 +153,9 @@ def analyse(
     elif lift == "jerk":
         reps = _with_a_plate(segment.jerk_reps(k, pose), bar, pose, notes)
         out.reps = [_finish(i, r, _jerk(r.events, k, stature)) for i, r in enumerate(reps)]
+    elif lift == "push_press":  # the dip and drive of a jerk, so the same rep finder; what follows them differs
+        reps = _with_a_plate(segment.jerk_reps(k, pose), bar, pose, notes)
+        out.reps = [_finish(i, r, _push_press(r.events, k, stature)) for i, r in enumerate(reps)]
     else:
         reps = segment.pull_reps(k, pose=pose, with_jerk=lift == "clean_and_jerk")
         if lift == "clean_and_jerk":
@@ -165,13 +195,59 @@ def analyse(
         elif tracked < 0.7:
             out.notes.append(f"A plate was visible in {tracked:.0%} of the frames inside lifts; the rest of the bar "
                              "path follows the hands, which is less precise (a few cm).")
+    if pose is not None and not unreliable:
+        _missed_lockouts(out, k, pose)
     if unreliable:
         for r in out.reps:
             r.findings = [f for f in r.findings if f.severity == "info"]
     if oblique:  # horizontal measurements are not trustworthy enough to judge, well or badly
         for r in out.reps:
             r.findings = [f for f in r.findings if f.code not in HORIZONTAL]
-    return Result(out, k, angles, stature, given)
+    return Result(out, k, angles, stature, given, plate_scale if from_height else None)
+
+
+OVERHEAD_END = {"snatch": "recovery_end", "clean_and_jerk": "jerk_end", "jerk": "jerk_end", "push_press": "jerk_end"}
+LOCKED_ELBOW_DEG = 160.0  # in the image; a locked arm reads 165 or more on at least one side from any angle tried
+SHORT_OF_THE_SET_M = 0.08
+
+
+def _missed_lockouts(out: LiftAnalysis, k: BarKinematics, pose: PoseTrack) -> None:
+    """Mark as failed the attempts that went overhead but were never locked out.
+
+    An attempt is failed when neither elbow reads straight where the lift should end. One arm
+    often reads bent in the image when it points towards the camera, which is why both must. The
+    bar must also have stopped short of where the other reps held it, so that a pose error alone
+    does not fail a rep; with fewer than three reps there is nothing to compare with, and no
+    attempt is failed.
+    """
+    name = OVERHEAD_END.get(out.lift)
+    if name is None:
+        return
+    reps = [r for r in out.reps if name in r.events]
+    if len(reps) < 3:
+        return
+    elbows = [angle_deg(pose.point(f"{s}_shoulder"), pose.point(f"{s}_elbow"), pose.point(f"{s}_wrist")) for s in "lr"]
+    tops = np.array([k.y[r.events[name]] for r in reps])
+    for i, r in enumerate(reps):
+        t = r.events[name]
+        near = slice(max(0, t - 3), t + 4)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            straightest = np.nanmax([np.nanmedian(e[near]) for e in elbows])
+        if not np.isfinite(straightest) or straightest >= LOCKED_ELBOW_DEG:
+            continue
+        short = float(np.median(np.delete(tops, i)) - tops[i])
+        if short < SHORT_OF_THE_SET_M:
+            continue
+        r.failed = True
+        r.metrics["lockout_elbow_deg"] = float(straightest)
+        where = f" and the bar stopped {100 * short:.0f} cm below the other reps"
+        r.findings.insert(0, Finding(
+            "missed_lockout", "fault",
+            f"Failed attempt: the bar went overhead but the arms never locked out (the straighter elbow reached about "
+            f"{straightest:.0f}°){where}. It is not counted as a rep.",
+            float(straightest), "deg", f"an elbow at {LOCKED_ELBOW_DEG:.0f}° or more in the image at the end of the lift",
+            CONVENTION, r.index))
 
 
 def _with_a_plate(reps: list[segment.Rep], bar: BarTrack, pose: PoseTrack | None, notes: list[str]) -> list[segment.Rep]:
@@ -424,6 +500,30 @@ def _jerk(ev: dict, k: BarKinematics, stature: float | None):
                          "at least 1.4 m/s", GRABE))
     else:
         f.append(Finding("jerk_drive", "good", f"Jerk drive speed {v:.2f} m/s.", v, "m/s", "at least 1.4 m/s", GRABE))
+    return m, f
+
+
+def _push_press(ev: dict, k: BarKinematics, stature: float | None):
+    """The dip and drive measured as in a jerk, but not judged: the published norms are for the jerk.
+
+    Nothing is said about a catch, because the bar is pressed to the top and not dropped under.
+    """
+    m, _ = _jerk(ev, k, stature)
+    del m["jerk_drop_to_catch_m"]
+    f: list[Finding] = []
+    pct = m.get("jerk_dip_depth_pct_stature")
+    if pct is not None:
+        f.append(Finding("press_dip", "info", f"Dip was {pct:.0f}% of your height.", pct, "%",
+                         "jerk: elite about 10%", NO_PRESS_NORM))
+    v = m["jerk_dip_forward_m"]
+    f.append(Finding("press_dip_forward", "info", f"The bar travelled {v * 100:.0f} cm forward in the dip and drive.",
+                     v, "m", "jerk: elite about 0.017 m", NO_PRESS_NORM))
+    v = m["jerk_braking_time_s"]
+    f.append(Finding("press_reversal", "info", f"The dip was stopped and reversed in {v:.2f} s.", v, "s",
+                     "jerk: optimal about 0.14 s", NO_PRESS_NORM))
+    v = m["jerk_peak_velocity_mps"]
+    f.append(Finding("press_drive", "info", f"Drive speed peaked at {v:.2f} m/s.", v, "m/s",
+                     "jerk: at least 1.4 m/s", NO_PRESS_NORM))
     return m, f
 
 

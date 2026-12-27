@@ -33,8 +33,8 @@ The lift, set and load are read from the name (see [File names](usage.md#file-na
 uv run oly-coach analyze "path/to/snatch set 3 @ 60kg.mp4" --height-cm 175
 ```
 
-`--height-cm` is your height without shoes. It is optional, and matters when the camera is not
-side-on.
+`--height-cm` is your height without shoes. It is optional but worth giving: off side-on it sets the
+scale for distances and speeds more accurately than the plate does (see [The scale](usage.md#the-scale)).
 
 The first run tracks the body and the bar, which is the slow part (roughly real time to a few times
 slower on a GPU). The tracks are cached in the output folder, so later runs on the same clip take
@@ -79,6 +79,7 @@ sheets are still written.
 - `--again` re-analyses them from their cached tracks (after an update to the code, say).
 - `--match snatch` or `--limit 5` runs part of a folder.
 - Exercises with no analysis yet (pulls, presses) are skipped and say so in the index.
+- `uv run oly-coach serve runs/<folder> --open` shows the session in the browser, clip by clip. See [Web UI](web-ui.md).
 
 ## 6. Optional passes
 
@@ -104,8 +105,9 @@ does and how far it has been checked: [3D body pass](usage.md#3d-body-pass),
 
 Two more:
 
-- `--cloud --show` builds a 3D point-cloud scene of the lift and opens it in Rerun. For looking, not
-  for measuring.
+- `--cloud --show` builds the viewer and opens it: the clip, a 3D point cloud, the body model (with
+  `--body3d`) and the coaching for the rep under the cursor, side by side. Open it again later with
+  `oly-coach view runs/<clip>`. The point cloud is for looking, not for measuring.
 - `--review` asks a vision model to check the keyframe sheet. **It sends frames of your video to a
   third party** and needs an OpenRouter key. See [Review by a vision model](usage.md#review-by-a-vision-model).
 

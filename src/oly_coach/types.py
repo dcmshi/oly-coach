@@ -28,7 +28,7 @@ SKELETON = [
 SHAFT_CONF = 0.45  # confidence of a bar position read from the shaft: above one carried by the hands (0.35),
 #                    below any plate detection (0.5 and up)
 
-LIFTS = ("back_squat", "front_squat", "snatch", "clean_and_jerk", "clean", "jerk")
+LIFTS = ("back_squat", "front_squat", "snatch", "clean_and_jerk", "clean", "jerk", "push_press")
 
 
 @dataclass
@@ -48,6 +48,7 @@ class BarTrack:
     radius_px: np.ndarray  # (N,) semi-major axis of the plate's ellipse, used for metric scale
     conf: np.ndarray  # (N,)
     aspect: np.ndarray | None = None  # (N,) minor/major axis ratio; 1 = camera exactly side-on
+    at_lifter: bool = False  # True: positions and radius were brought to the depth of the middle of the bar (the lifter's)
     ends_px: np.ndarray | None = None  # (N, 2, 2) the two tips of the bar, when both plates place it; NaN where unknown
     shaft_px: np.ndarray | None = None  # (N, 5) the bar's shaft as found in the image: x, y of a point on it, its
     #                                     direction (unit dx, dy) and a score; NaN where it was not found
@@ -110,6 +111,7 @@ class RepAnalysis:
     events: dict[str, int] = field(default_factory=dict)
     metrics: dict[str, float] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
+    failed: bool = False  # an attempt that was not completed (the lockout was missed); not counted as a rep
 
 
 @dataclass

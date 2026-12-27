@@ -33,7 +33,7 @@ CLEAN_AND_JERK = r"clean\s*(\+|and|&)?\s*jerk"
 CLASSES: list[tuple[str, str | None]] = [
     (r"overhead squat|snatch balance", None),  # too few to learn, and neither a snatch nor a back squat
     (r"press in split|snatch push press", "press"),
-    (r"push press", "jerk"),  # analysed as a jerk, and from the pose alone it is one
+    (r"push press", "jerk"),  # the same dip and drive; the knees after it tell the two apart (segment.pressed_out)
     (r"\b(ext|extension|pull)\b", "pull"),
     (r"snatch", "snatch"),
     (r"jerk", "jerk"),

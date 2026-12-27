@@ -1,0 +1,93 @@
+/* The overview: a result sheet. Training days, an exercise per row, a tile per set, a light per rep. */
+
+.board { max-width: 1680px; margin: 0 auto; padding: var(--s5) var(--s5) 80px; }
+
+.board-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: var(--s3) var(--s6); margin-bottom: var(--s5); }
+.board-head h1 { font-size: var(--t-title); line-height: .95; letter-spacing: -.005em; }
+.board-head p { color: var(--ink-2); margin-bottom: 6px; }
+
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); padding-bottom: var(--s4); }
+.filters .lifts { display: flex; flex-wrap: wrap; gap: 2px; }
+.filters .lifts .button { font: 600 var(--t-m)/1 var(--display); font-stretch: 87.5%; min-height: 34px; padding: 0 12px; }
+.filters .lifts .count { font-weight: 400; opacity: .75; }
+.filters label { display: inline-flex; align-items: center; gap: var(--s2); font-size: var(--t-s); color: var(--ink-2); }
+
+.key { display: flex; flex-wrap: wrap; gap: 4px var(--s4); font-size: var(--t-s); color: var(--ink-2); }
+.key span { display: inline-flex; align-items: center; gap: 6px; }
+.key i.speed { width: 8px; height: 14px; background: var(--ink-3); border-radius: 2px 2px 0 0; }
+
+/* trend ------------------------------------------------------------------- */
+
+.trend { background: var(--panel); padding: var(--s4) var(--s4) var(--s3); margin-bottom: var(--s5); border-radius: 3px; }
+.trend header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin-bottom: var(--s2); }
+.trend h2 { font-size: var(--t-xl); }
+.trend .about { flex: 1 1 260px; font-size: var(--t-s); color: var(--ink-3); }
+.trend svg { display: block; width: 100%; overflow: visible; }
+.trend text { font: 400 12px var(--text); fill: var(--ink-3); }
+.trend text.load { font: 600 13px var(--display); font-stretch: 75%; fill: var(--ink); }
+.trend text.exercise { font: 600 13px var(--display); font-stretch: 87.5%; fill: var(--ink); }
+.trend .grid { stroke: var(--line); stroke-width: 1; }
+.trend .part { stroke: var(--line-strong); stroke-width: 1; }
+.trend .middle { stroke: var(--line); stroke-width: 9; }
+.trend .dot { fill: var(--ink-3); stroke: var(--panel); stroke-width: 1.5; }
+.trend .cross { stroke: var(--red); stroke-width: 2.25; stroke-linecap: round; }
+.trend .column { cursor: pointer; }
+.trend .column .hit { fill: transparent; }
+.trend .column:hover .hit, .trend .column:focus-visible .hit { fill: var(--raised); }
+.trend .column:focus-visible { outline: none; }
+.trend .column:hover .dot, .trend .column:focus-visible .dot { fill: var(--ink); }
+.trend details { margin-top: var(--s2); font-size: var(--t-s); }
+.trend summary { cursor: pointer; color: var(--ink-2); width: fit-content; }
+.trend .scroll { overflow-x: auto; max-height: 320px; margin-top: var(--s2); }
+.trend table { border-collapse: collapse; }
+.trend th, .trend td { text-align: left; padding: 3px var(--s4) 3px 0; white-space: nowrap; }
+.trend th { font-weight: 600; color: var(--ink-2); position: sticky; top: 0; background: var(--panel); }
+
+/* days -------------------------------------------------------------------- */
+
+.day { margin-top: var(--s6); }
+.day > h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s3); font-size: var(--t-xl); padding-bottom: var(--s2); border-bottom: 2px solid var(--ink); }
+.day > h2 small { font: 400 var(--t-m)/1.2 var(--text); color: var(--ink-3); }
+
+.lift-row { display: grid; grid-template-columns: 184px 1fr; gap: 2px; margin-top: 2px; }
+.lift-name { background: var(--panel); padding: var(--s3) var(--s4); }
+.lift-name h3 { font-size: 21px; font-stretch: 75%; }
+.lift-name p { margin-top: 5px; font-size: var(--t-s); line-height: 1.4; color: var(--ink-3); }
+
+.sets { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 2px; }
+
+.sets li { min-width: 0; }
+.set { display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr); height: 100%; min-height: 132px; padding: 10px 12px 8px; background: var(--panel); text-decoration: none; }
+.set:hover, .set:focus-visible { background: var(--raised); }
+.set:focus-visible { outline-offset: -2px; }
+.set-top { display: flex; align-items: start; justify-content: space-between; gap: 6px; }
+.set-load { font: 700 var(--t-load)/.95 var(--display); font-stretch: 75%; letter-spacing: -.01em; white-space: nowrap; }
+.set-load small { font-size: 15px; font-weight: 400; font-stretch: 87.5%; letter-spacing: 0; margin-left: 3px; color: var(--ink-3); }
+.set-load.plain { font-size: 25px; line-height: 36px; }
+.set.missed .set-load { text-decoration: line-through; text-decoration-thickness: 3px; text-decoration-color: var(--red); }
+.set-side { display: grid; justify-items: end; font-size: var(--t-xs); line-height: 18px; color: var(--ink-3); white-space: nowrap; }
+.set-side .num { font-size: var(--t-m); font-weight: 600; color: var(--ink-2); }
+.set-side .num:only-child { line-height: 36px; }
+
+.set-reps { display: flex; align-items: end; gap: 5px; height: 46px; margin-top: 6px; }
+.set-reps li { display: grid; justify-items: center; align-content: end; gap: 5px; width: 12px; height: 100%; }
+.set-reps i { width: 9px; background: var(--ink-3); border-radius: 2px 2px 0 0; }
+.set:hover .set-reps i, .set:focus-visible .set-reps i { background: var(--ink); }
+.set-reps .failed i { background: transparent; border: 1.5px solid var(--red); border-bottom: 0; }
+.set-reps .light { width: 9px; height: 9px; }
+.set.unreliable .set-reps i { background: var(--line); }
+
+.set-foot { margin-top: 6px; min-height: 18px; font-size: var(--t-xs); font-weight: 600; line-height: 18px; color: var(--red); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.without { margin-top: 2px; background: var(--panel); font-size: var(--t-s); }
+.without summary { cursor: pointer; padding: 9px var(--s4); color: var(--ink-2); }
+.without summary:hover { color: var(--ink); }
+.without ul { padding: 0 var(--s4) var(--s3) 34px; columns: 2 380px; column-gap: var(--s6); }
+.without li { break-inside: avoid; padding: 2px 0; color: var(--ink-2); }
+.without li span { color: var(--ink-3); }
+
+@media (max-width: 860px) {
+  .board { padding: var(--s4) var(--s3) 60px; }
+  .board-head h1 { font-size: 40px; }
+  .lift-row { grid-template-columns: 1fr; }
+}

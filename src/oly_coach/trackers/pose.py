@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+import warnings
 from collections.abc import Iterable
 from typing import cast
 
@@ -105,3 +107,38 @@ def track_lifter(frames: Iterable[np.ndarray], estimator: PoseEstimator, progres
             xy[i], conf[i] = tracks[j]["frames"][i]
         used |= tracks[j]["frames"].keys()
     return PoseTrack(xy_px=xy, conf=conf)
+
+
+def on_someone_else(pose: PoseTrack, fps: float, leap: float = 0.25, speed: float = 4.0, settled_s: float = 1.5,
+                    away_s: float = 3.0, back: float = 0.5) -> np.ndarray:
+    """(N,) frames in which the skeleton sits on another person, usually one walking in front of the lifter.
+
+    The track is cut wherever the body jumps: more than `leap` body heights, at more than `speed`
+    body heights a second, which nobody can do. What lies between two stretches of at least
+    `settled_s` seconds is someone else if it lasts no longer than `away_s` and the later stretch
+    starts within `back` body heights of where the earlier one ended: the lifter was there all
+    along. A lifter who really walks off, to the camera for example, does not come back like that.
+    """
+    out = np.zeros(len(pose), dtype=bool)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        centre = np.nanmean([pose.point(f"{s}_{n}") for s in "lr" for n in ("shoulder", "hip")], axis=0)
+        ankle = np.nanmean([pose.point("l_ankle"), pose.point("r_ankle")], axis=0)
+        height = np.nanmedian(np.linalg.norm(ankle - pose.point("head"), axis=1))
+    seen = np.flatnonzero(np.isfinite(centre).all(axis=1))
+    if len(seen) < 2 or not np.isfinite(height) or height <= 0:
+        return out
+    step = np.linalg.norm(np.diff(centre[seen], axis=0), axis=1) / height
+    cuts = np.flatnonzero((step > leap) & (step * fps / np.diff(seen) > speed)) + 1
+    settled = [p for p in np.split(seen, cuts) if p[-1] - p[0] >= settled_s * fps]
+    for before, after in itertools.pairwise(settled):
+        a, b = int(before[-1]), int(after[0])
+        if b - a <= away_s * fps and np.linalg.norm(centre[b] - centre[a]) < back * height:
+            out[a + 1: b] = True
+    return out
+
+
+def only_the_lifter(pose: PoseTrack, fps: float) -> PoseTrack:
+    """The pose with the frames that sit on someone else marked as not seen."""
+    other = on_someone_else(pose, fps)
+    return PoseTrack(pose.xy_px, np.where(other[:, None], 0.0, pose.conf)) if other.any() else pose

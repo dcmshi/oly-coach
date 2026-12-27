@@ -1,4 +1,5 @@
-"""4D scene for the Rerun viewer: metric point cloud of the gym and lifter, 3D skeleton and bar path.
+"""The viewer recording (Rerun): the clip with its tracking drawn on, a metric point cloud of the gym
+and lifter with a 3D skeleton and bar path, the 3D body model when there is one, and the coaching output.
 
 Single static camera, so there is no parallax to triangulate from. Geometry
 comes from per-frame monocular depth, made consistent like this:
@@ -17,14 +18,46 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .. import video
+from .. import report, video
 from ..analysis import Result
+from ..body3d import NAMES as BODY_NAMES
+from ..body3d import Body3D
 from ..depth import DepthEstimator, backproject, edge_mask
 from ..kinematics import PLATE_DIAMETER_M
-from ..types import KP, SKELETON, BarTrack, PoseTrack
+from ..types import KP, SHAFT_CONF, SKELETON, BarTrack, PoseTrack
 from .overlay import speed_colour
 
 MAX_LIFTER_POINTS = 12000
+BODY_BONES = [("l_shoulder", "r_shoulder"), ("l_hip", "r_hip"), ("l_shoulder", "l_hip"), ("r_shoulder", "r_hip"),
+              ("l_shoulder", "l_elbow"), ("l_elbow", "l_wrist"), ("r_shoulder", "r_elbow"), ("r_elbow", "r_wrist"),
+              ("l_hip", "l_knee"), ("l_knee", "l_ankle"), ("l_ankle", "l_toe"),
+              ("r_hip", "r_knee"), ("r_knee", "r_ankle"), ("r_ankle", "r_toe")]
+_SEEN, _ON_SHAFT, _CARRIED = (80, 255, 80), (0, 200, 255), (255, 200, 0)  # RGB: plate seen, on the shaft, carried by the hands
+
+
+def coaching_now(res: Result) -> list[tuple[int, str]]:
+    """(frame, markdown) for the panel that follows the timeline: what to say from that frame on."""
+    an = res.analysis
+    head = f"# {an.lift.replace('_', ' ').capitalize()}: {len(an.reps)} rep{'' if len(an.reps) == 1 else 's'} found\n\n"
+    out = [(0, head + ("Scrub to a rep to see its feedback here. The whole report is in the Report tab."
+                       if an.reps else "No complete rep was found, so there is no feedback."))]
+    for r in an.reps:
+        text = "\n".join(report.rep_lines(r, metrics=False)[1:]).strip() or "No findings for this rep."
+        out.append((r.start, f"# Rep {r.index} of {len(an.reps)}\n\n{text}"))
+    return out
+
+
+def layout(rrb, body: bool, coaching: bool):
+    """Clip, point cloud and body model side by side, with the coaching output and the bar's time series."""
+    views = [rrb.Spatial2DView(origin="world/camera/image", name="Clip"),
+             rrb.Spatial3DView(origin="world", contents=["+ world/**", "- world/camera/image/**"], name="Point cloud")]
+    if body:
+        views.append(rrb.Spatial3DView(origin="body", name="Body model"))
+    series = [rrb.TimeSeriesView(origin="bar/height_m", name="Bar height (m)"),
+              rrb.TimeSeriesView(origin="bar/vertical_speed_mps", name="Bar vertical speed (m/s)")]
+    side = [rrb.TextDocumentView(origin="coaching/now", name="Coaching: this rep"),
+            rrb.Tabs(rrb.TextDocumentView(origin="coaching/report", name="Report"), *series)] if coaching else series
+    return rrb.Blueprint(rrb.Horizontal(*views, rrb.Vertical(*side), column_shares=[*[3] * len(views), 2]), collapse_panels=True)
 
 
 def _lifter_mask(shape, s: float, pose: PoseTrack | None, bar: BarTrack, t: int) -> np.ndarray:
@@ -47,6 +80,38 @@ def _lifter_mask(shape, s: float, pose: PoseTrack | None, bar: BarTrack, t: int)
     return m
 
 
+def _log_tracking(rr, pose: PoseTrack | None, bar: BarTrack, t: int, s: float) -> None:
+    """What was tracked in this frame, drawn on the clip: skeleton, bar position and the barbell."""
+    if pose is not None:
+        ok = pose.conf[t] > 0.3
+        strips = [[pose.xy_px[t, KP[a]] * s, pose.xy_px[t, KP[b]] * s] for a, b in SKELETON if ok[KP[a]] and ok[KP[b]]]
+        rr.log("world/camera/image/skeleton", rr.LineStrips2D(strips, colors=[255, 255, 255], radii=1.0) if strips else rr.Clear(recursive=False))
+    if not np.isfinite(bar.xy_px[t]).all():
+        rr.log("world/camera/image/bar", rr.Clear(recursive=True))
+        return
+    colour = _SEEN if bar.conf[t] > 0.5 else _ON_SHAFT if bar.conf[t] >= SHAFT_CONF else _CARRIED
+    rr.log("world/camera/image/bar/middle", rr.Points2D([bar.xy_px[t] * s], colors=[colour], radii=3.0))
+    if bar.ends_px is not None and np.isfinite(bar.ends_px[t]).all():
+        rr.log("world/camera/image/bar/barbell", rr.LineStrips2D([bar.ends_px[t] * s], colors=[colour], radii=1.0))
+    else:
+        rr.log("world/camera/image/bar/barbell", rr.Clear(recursive=False))
+
+
+def _log_body(rr, body: Body3D, j: int | None) -> None:
+    """The 3D body model's joints for this frame; nothing outside the lifts it was run on."""
+    if j is None:
+        rr.log("body", rr.Clear(recursive=True))
+        return
+    pts = body.joints[j]
+    at = {n: pts[i] for i, n in enumerate(BODY_NAMES)}
+    with np.errstate(invalid="ignore"):
+        mid = [(at["l_shoulder"] + at["r_shoulder"]) / 2, (at["l_hip"] + at["r_hip"]) / 2]
+    strips = [[at[a], at[b]] for a, b in BODY_BONES] + [[mid[1], mid[0]], [mid[0], at["head"]]]
+    strips = [st for st in strips if np.isfinite(st).all()]
+    rr.log("body/skeleton", rr.LineStrips3D(strips, colors=[255, 255, 255], radii=0.012))
+    rr.log("body/joints", rr.Points3D(pts[np.isfinite(pts).all(axis=1)], colors=[255, 200, 60], radii=0.03))
+
+
 def log_scene(
     src: Path,
     out_path: Path,
@@ -58,6 +123,8 @@ def log_scene(
     model: str = "small",
     spawn: bool = False,
     debug: dict | None = None,
+    body3d: Body3D | None = None,
+    title: str = "",
 ) -> Path:
     import rerun as rr
     import rerun.blueprint as rrb
@@ -105,23 +172,17 @@ def log_scene(
     depths = [d * metric for d in depths]
 
     # ---- recording
-    rr.init("oly-coach", spawn=spawn, default_blueprint=rrb.Blueprint(
-        rrb.Horizontal(
-            rrb.Spatial3DView(origin="world", name="3D scene"),
-            rrb.Vertical(
-                rrb.Spatial2DView(origin="world/camera/image", name="Video"),
-                rrb.TimeSeriesView(origin="bar/height_m", name="Bar height (m)"),
-                rrb.TimeSeriesView(origin="bar/vertical_speed_mps", name="Bar vertical speed (m/s)"),
-            ),
-            column_shares=[2, 1],
-        ),
-        collapse_panels=True,
-    ))
+    rr.init("oly-coach", spawn=spawn, default_blueprint=layout(rrb, body3d is not None, coaching=True))
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     rr.save(str(out_path))
     rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Y_DOWN, static=True)
     rr.log("world/camera", rr.Pinhole(image_from_camera=K, resolution=[w, h], image_plane_distance=0.4), static=True)
+    rr.log("coaching/report", rr.TextDocument(report.to_markdown(res, title), media_type=rr.MediaType.MARKDOWN), static=True)
+    now = coaching_now(res)
+    body_at = {int(f): j for j, f in enumerate(body3d.frames)} if body3d is not None else {}
+    if body3d is not None:
+        rr.log("body", rr.ViewCoordinates.RIGHT_HAND_Y_DOWN, static=True)
 
     # static background: temporal median over the frames where each pixel is not covered by the lifter
     stack = np.stack(depths)
@@ -164,6 +225,11 @@ def log_scene(
         if debug is not None:
             debug.setdefault("lifter", []).append((pts, cols))
         rr.log("world/camera/image", rr.Image(images[i]).compress(jpeg_quality=80))
+        while now and now[0][0] <= t:
+            rr.log("coaching/now", rr.TextDocument(now.pop(0)[1], media_type=rr.MediaType.MARKDOWN))
+        _log_tracking(rr, pose, bar, t, s)
+        if body3d is not None:
+            _log_body(rr, body3d, body_at.get(t))
 
         if pose is not None:
             pts2 = pose.xy_px[t] * s

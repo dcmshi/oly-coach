@@ -23,6 +23,14 @@ def batch_in_process(monkeypatch):
     monkeypatch.setenv("OLY_COACH_IN_PROCESS", "1")
 
 
+@pytest.fixture(autouse=True)
+def no_key_file(monkeypatch, tmp_path):
+    """A real .env in the folder the tests run from is never read."""
+    from oly_coach import review
+
+    monkeypatch.setattr(review, "ENV_FILE", str(tmp_path / "no-such.env"))
+
+
 @pytest.fixture(scope="session")
 def squat_clip(tmp_path_factory):
     """(path, true plate centres) of a tiny one-rep squat-like clip, written once per session."""

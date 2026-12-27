@@ -195,7 +195,7 @@ def test_run_end_to_end_on_a_synthetic_clip(run_py, clips, tmp_path, capsys):
     assert squat["plate_visible"] > 0.9 and squat["plate_visible_in_reps"] > 0.9
     assert squat["frames"] > 50 and squat["fps"] == pytest.approx(30.0, abs=0.01)
     assert sorted(p.name for p in Path(squat["out"]).iterdir()) == [
-        "analysis.json", "bar_path.png", "keyframes.jpg", "report.md", "run.log", "testbed.json", "tracks.npz"]
+        "analysis.json", "bar_path.png", "keyframes.jpg", "report.md", "run.log", "source.json", "testbed.json", "tracks.npz"]
     assert "## Rep 1" in (Path(squat["out"]) / "run.log").read_text(encoding="utf-8")
 
     # expected a snatch: the lift is scored on the blind detection, the reps with the clip analysed as a snatch
@@ -452,3 +452,18 @@ def test_check_shaft_compares_wrists_with_the_shaft_line_where_plates_are_hidden
     text = capsys.readouterr().out
     assert "1 runs" in text and "with the shaft line" in text and "from the wrists alone" in text
     assert check.main([str(tmp_path / "missing")]) == 1
+
+
+def test_check_scale_compares_floor_to_overhead_travel_with_what_the_height_allows():
+    check = load("check_scale")
+    height, scale = 1.70, 0.002
+    expected = 1.13 * height + check.SHOE_M - check.FLOOR_M
+    y = np.zeros(100)
+    y[50:] = expected / scale  # the bar ends exactly where a lifter of that height holds it
+    got = {"lift": "snatch", "m_per_px": scale, "reps": [{"events": {"liftoff": 10, "recovery_end": 90}},
+                                                        {"events": {"liftoff": 10}}]}  # the second never got overhead
+    assert check.reach(got, y, height) == pytest.approx([1.0])
+    assert check.reach(got | {"m_per_px": scale * 0.9}, y, height) == pytest.approx([0.9])  # a scale 10% small
+    assert check.reach(got | {"lift": "back_squat"}, y, height) == []
+    y[90] = np.nan
+    assert check.reach(got, y, height) == []

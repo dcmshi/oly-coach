@@ -59,7 +59,8 @@ def poses(snatch_pose) -> dict[str, PoseTrack]:
 
 
 def test_classes_cover_every_analysable_lift():
-    assert set(LIFTS) < set(CLASSES) and set(CLASSES) - set(LIFTS) == {"press", "pull"}
+    """A push press is learnt as a jerk (`segment.pressed_out` tells them apart), so it has no class of its own."""
+    assert set(LIFTS) - set(CLASSES) == {"push_press"} and set(CLASSES) - set(LIFTS) == {"press", "pull"}
 
 
 def test_feature_names_are_unique():

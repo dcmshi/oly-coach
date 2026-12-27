@@ -9,7 +9,7 @@ real ones plus the missed ones, and that is what a later version of the code is 
 so the file stays useful after the analysis changes.
 
 Prints lift and rep-count accuracy and one line per clip that is off. A lift the pipeline has
-no analysis for (anything not in its list, such as a push press) counts as wrong.
+no analysis for (anything not in its list, such as a strict press) counts as wrong.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ def score(root: Path, truth: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
                                "sure": bool(t.get("confident", True))}
         if path.exists():
             got = json.loads(path.read_text(encoding="utf-8"))
-            row |= {"found_lift": got.get("lift"), "found_reps": len(got.get("reps", []))}
+            row |= {"found_lift": got.get("lift"), "found_reps": sum(not r.get("failed") for r in got.get("reps", []))}
         rows.append(row)
     return rows
 

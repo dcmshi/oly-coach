@@ -67,6 +67,13 @@ each frame.
 The result is a `PoseTrack`: keypoints and confidences per frame. Keypoints below confidence 0.3 are
 treated as missing everywhere downstream.
 
+Someone walking in front of the lifter can still take the skeleton with them for a second.
+`only_the_lifter` marks those frames as not seen, on fresh and on cached tracks alike. The track is cut
+where the body jumps more than a quarter of its height at more than four body heights a second. What lies
+between two stretches of at least 1.5 s is someone else if it lasts no more than 3 s and the body then is
+back within half its height of where it was. The lifter walking to the camera does not come back like
+that, so those frames are kept.
+
 `PoseTrack.side()` picks the camera-side limbs (left or right) by mean keypoint confidence.
 `kinematics.facing_direction` decides which way the lifter faces from toe-versus-heel and nose-versus-hip
 positions.
@@ -200,7 +207,9 @@ sides give a track, both are used. Otherwise the single best track is used.
     wrist-based position is then moved onto that line, keeping its x and taking the height from the
     line (`height_at`), with confidence 0.45. Any standing difference between the line and the
     plate-based positions either side of the gap is carried across it. A line more than five radii
-    from the wrist-based position is ignored. Where a plate is detected the line is not used.
+    from the wrist-based position is ignored. Where a plate is detected the line is not used. Where the
+    wrists are not seen either (someone is in front of the lifter), the position to look near is
+    interpolated between those on either side, over gaps up to 1.5 s.
 - When both plates place the bar, the positions of its two tips are also worked out, from the middle
   and each plate's place about it, allowing for the nearer half looking longer (`_bar_ends`). They are
   only drawn, not measured from.
@@ -333,9 +342,13 @@ is found. Each candidate has to pass `_looks_like_jerk`:
 - the bar ending at least 15 cm above its highest point in the 1.5 s before the dip. Standing up out of
   a squat also looks like a dip and a drive, but only returns the bar to where it was;
 - with pose, the camera-side wrist within 0.45 torso lengths of shoulder height when the dip starts,
-  and above the nose at the end. If those keypoints are missing the candidate is rejected.
+  and above the nose at the end. Each is the median over five frames, because a wrist is now and then
+  misplaced for one. If those keypoints are missing the candidate is rejected.
 
 After a jerk, the scan resumes once the bar is back within 8 cm of the height it started from.
+
+A push press is the same dip and drive, so its reps are found by `jerk_reps` too, with the same event
+names. It has no drop, so its `jerk_catch` is normally the `jerk_peak_height` frame.
 
 Events: `jerk_dip_start`, `jerk_dip_bottom`, `jerk_peak_velocity`, `jerk_peak_height`, `jerk_catch`,
 `jerk_end`.
@@ -347,18 +360,40 @@ classifier.
 
 | test, in order | result |
 |---|---|
-| A rep starts from the floor, and it contains a jerk | `clean_and_jerk` |
+| Reps start from the floor, and any of them contains a jerk | `clean_and_jerk` |
 | A rep starts from the floor, and the wrists end above the nose | `snatch` |
 | A rep starts from the floor, otherwise | `clean` |
-| A squat rep is found, and the elbows point forward of the shoulders | `front_squat` |
-| A squat rep is found, otherwise | `back_squat` |
-| A jerk is found | `jerk` |
+| A jerk is found, and the knees stay straight after the drive (`pressed_out`) | `push_press` |
+| A jerk is found, otherwise | `jerk` |
+| A squat rep is found in which the hands do not hang, and the elbows point forward of the shoulders | `front_squat` |
+| A squat rep is found in which the hands do not hang, otherwise | `back_squat` |
 | Nothing found | `back_squat`, with a note that it is a default |
 
 "Starts from the floor" means the hands are below the shoulders and within about a shin's length of the
 ankles at lift-off. Without pose, it means the bar starts the clip near its lowest point. Without pose,
 snatch versus clean is decided by whether the bar ends more than 1.25 m above the floor, and front
 versus back squat cannot be told apart (back squat is reported).
+
+Jerks are looked for before squats because the evidence for one is the stronger: the hands start at the
+shoulders and end above the head (`_looks_like_jerk`), which no squat does. The dip of a jerk, on the
+other hand, is a shallow squat. In the clips this was checked on it was up to 0.22 m deep, just short
+of the 0.25 m that makes a squat rep, and a scale 10 to 30% too large is enough to take it past that.
+Without pose the end of the drive cannot be checked, so there squats are looked for first.
+
+A squat rep counts here only if the hands can have been on a bar at the shoulders: it is dropped when the
+camera-side wrist is more than 0.45 torso lengths below the shoulder at the start, the bottom or the end
+of the rep (median over five frames; `_hands_hang`). Where no plate is seen the bar track follows the
+hands, and those of a lifter walking to the rack, or to the camera to stop it, go down and up again
+beside the hips while the knees bend. In 68 squat reps by one lifter the wrists stayed within 0.23 torso
+lengths of the shoulders; in the nine such walks they were at least 0.55 below them at the bottom. Hands
+that are not seen do not rule a squat out. This test is only for choosing the lift type; `squat_reps`
+itself does not apply it.
+
+In a jerk the lifter drops under the bar, so the knees bend again after the drive, split or not; in a
+push press they stay straight. `pressed_out` takes the smallest knee angle between peak drive speed and
+the catch in each rep (the more bent knee, median over five frames) and calls it a push press when the
+typical rep stays above 160°. That cut-off was set on one lifter's clips, where push presses stayed above
+170° and jerks went below 147°. Without pose the answer is `jerk`.
 
 The reason for the choice is written into the report.
 
@@ -373,9 +408,13 @@ on features of the pose track alone (where the hands spend their time relative t
 travel between floor, shoulders and overhead, hip depth, grip width).
 
 - Probability below 0.6 (`CLASSIFIER_MIN_PROB`): the answer is dropped and the rules decide.
-- One of the six lifts: it is used, and the report gets a `Lift type from the pose classifier` note.
+- A lift with an analysis: it is used, and the report gets a `Lift type from the pose classifier` note.
+- `jerk` covers the push press as well: the two share a dip and drive, and the classifier learns them as
+  one class. If `pressed_out` finds that the knees stayed straight in the reps, the clip is analysed as a
+  push press, and a second note says so.
 - A class with no analysis (`press`, `pull`): `analyze` lets the rules decide and adds a note; `batch`
-  skips the clip.
+  skips the clip. `press` is learnt from presses in the split and snatch push presses. It is not the push
+  press: the first has no dip to measure, and the second starts from behind the neck.
 - A model that cannot be loaded is ignored with a message.
 
 No model is shipped or published, and no accuracy has been reported for it. See
@@ -388,7 +427,8 @@ No model is shipped or published, and no accuracy has been reported for it. See
 1. Facing direction, bar kinematics, joint angles.
 2. Body scale: the plate scale, or `height / standing height in pixels` when `--height-cm` is given.
 3. Lift type, if not given.
-4. Reps for that lift type, then per-rep metrics and findings (`_pull`, `_pull_body`, `_jerk`, `_squat`).
+4. Reps for that lift type, then per-rep metrics and findings (`_pull`, `_pull_body`, `_jerk`,
+   `_push_press`, `_squat`).
 5. Top of the frame: if, inside a rep, the bar's pixel position comes within 0.75 plate radii of the
    top edge, a note says the top of the lift is not measured reliably.
 6. Reliability: the share of in-rep frames with a detected plate (confidence above 0.5; bridged and

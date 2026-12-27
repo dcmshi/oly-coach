@@ -541,13 +541,19 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
         # Where the detector also saw the shaft, the bar is on that line, whatever the wrists say: the
         # hands give where along the bar, the line gives the height. Any standing difference between
         # the line and the plate-based positions either side of the gap is carried across it, as above.
+        # Where the hands were not seen either (someone walked in front), the way between the positions on
+        # either side is near enough to say where along the bar.
+        about = fill_gaps(xy, max_gap=int(1.5 * fps))
+        placed = np.flatnonzero(np.isfinite(xy).all(axis=1))
+        if len(placed):
+            about[: placed[0]], about[placed[-1] + 1:] = np.nan, np.nan
         on_line = np.full_like(xy, np.nan)
-        for t in np.flatnonzero(np.isfinite(shaft).all(axis=1) & np.isfinite(xy).all(axis=1)):
-            on_line[t] = height_at(shaft[t], xy[t])
+        for t in np.flatnonzero(np.isfinite(shaft).all(axis=1) & np.isfinite(about).all(axis=1)):
+            on_line[t] = height_at(shaft[t], about[t])
         bias = np.where(known[:, None], xy - on_line, np.nan)
         bias = fill_gaps(_median_filter(bias, half=int(fps))) if np.isfinite(bias).any() else bias
         bias = np.where(np.isfinite(bias), bias, 0.0)
-        use = fill & np.isfinite(on_line).all(axis=1) & (np.linalg.norm(on_line - xy, axis=1) < 5 * r)
+        use = ~known & np.isfinite(on_line).all(axis=1) & (np.linalg.norm(on_line - about, axis=1) < 5 * r)
         xy[use], conf[use] = (on_line + bias)[use], SHAFT_CONF
     aspect = float(np.nanmean(aspects)) if aspects else 1.0
     if len(plates) == 2 and np.isfinite(r):
@@ -559,7 +565,8 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
             sep_m = float(np.median(np.abs(plates[0].xy_px[both, 0] - plates[1].xy_px[both, 0]))) * 0.225 / r
             aspect = min(aspect, float(np.cos(np.arcsin(np.clip(sep_m / PLATE_SEPARATION_M, 0.0, 1.0)))))
     ends = _bar_ends(xy, from_middle, gain) if rigid else None
-    return BarTrack(xy_px=xy, radius_px=np.full(n, r), conf=conf, aspect=np.full(n, aspect), ends_px=ends, shaft_px=shaft)
+    return BarTrack(xy_px=xy, radius_px=np.full(n, r), conf=conf, aspect=np.full(n, aspect), ends_px=ends, shaft_px=shaft,
+                    at_lifter=bool(rigid or sized))
 
 
 def _bar_ends(middle: np.ndarray, from_middle: list[np.ndarray], gain: list[float]) -> np.ndarray:

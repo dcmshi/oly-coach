@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 
 from oly_coach.trackers import pose as pose_module
-from oly_coach.trackers.pose import track_lifter
-from oly_coach.types import KEYPOINTS, KP
+from oly_coach.trackers.pose import on_someone_else, only_the_lifter, track_lifter
+from oly_coach.types import KEYPOINTS, KP, PoseTrack
 
 K = len(KEYPOINTS)
 FRAME = np.zeros((8, 8, 3), np.uint8)  # the fake estimator never looks at it
@@ -157,3 +157,43 @@ def test_lifter_hidden_by_a_passer_by_is_picked_up_again():
     assert np.isfinite(track.xy_px[:60]).all()
     assert np.isfinite(track.xy_px[72:]).all()
     assert np.array_equal(track.xy_px[100], script[100][0][0])
+
+
+# ------------------------------------------------------------ the skeleton on somebody else
+
+
+def standing_at(xs, height: float = 300.0) -> PoseTrack:
+    """A person at x = xs[i] in frame i; NaN where nobody was found."""
+    people = [person(0.0 if np.isnan(x) else x, height) for x in xs]
+    xy = np.stack([p[0] for p in people])
+    conf = np.stack([p[1] for p in people])
+    xy[np.isnan(xs)], conf[np.isnan(xs)] = np.nan, 0.0
+    xy[:, :, 0] += 0.5 * np.sin(np.arange(len(xs)))[:, None]  # nobody stands perfectly still
+    return PoseTrack(xy, conf)
+
+
+def test_frames_on_a_passer_by_are_marked_as_not_seen():
+    """The skeleton hops to someone walking through the picture and back to the lifter, who never moved."""
+    xs = np.full(200, 300.0)
+    xs[90:120] = np.linspace(520, 150, 30)  # walks past, right across the lifter
+    xs[120:122] = np.nan
+    pose = standing_at(xs)
+    other = on_someone_else(pose, fps=30.0)
+    assert np.array_equal(np.flatnonzero(other), np.arange(90, 122))
+    clean = only_the_lifter(pose, 30.0)
+    assert np.isnan(clean.point("l_hip")[90:122]).all() and np.isfinite(clean.point("l_hip")[:90]).all()
+    assert np.isfinite(clean.point("l_hip")[122:]).all() and np.isfinite(pose.point("l_hip")[90:120]).all()  # a copy
+    assert not on_someone_else(clean, 30.0).any()  # doing it again changes nothing
+
+
+def test_the_lifter_moving_or_leaving_is_not_someone_else():
+    walk = np.concatenate([np.full(90, 300.0), np.linspace(300, 900, 45), np.linspace(900, 300, 45), np.full(90, 300.0)])
+    assert not on_someone_else(standing_at(walk), 30.0).any()  # there and back on foot
+    gone = np.concatenate([np.full(90, 300.0), np.full(60, 900.0)])
+    assert not on_someone_else(standing_at(gone), 30.0).any()  # a jump, but not back again
+    moved = np.concatenate([np.full(90, 300.0), np.full(20, 900.0), np.full(90, 600.0)])
+    assert not on_someone_else(standing_at(moved), 30.0).any()  # comes back somewhere else
+    long = np.concatenate([np.full(90, 300.0), np.full(120, 900.0), np.full(90, 300.0)])
+    assert not on_someone_else(standing_at(long), 30.0).any()  # too long to be someone passing
+    nobody = standing_at(np.full(20, np.nan))
+    assert not on_someone_else(nobody, 30.0).any() and only_the_lifter(nobody, 30.0) is nobody

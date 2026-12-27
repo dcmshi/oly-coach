@@ -1,0 +1,176 @@
+/* Colour answers two questions only.
+     red                    something to fix, or a failed attempt
+     green, blue, amber     how the bar was located in a frame: plate seen, on the shaft, by the hands
+   Everything else is chalk and rubber: ink on a neutral ground. Speed is drawn as thickness or height, not hue. */
+
+:root {
+  --floor: #dce1de;
+  --panel: #f4f6f4;
+  --raised: #ffffff;
+  --line: #c3cbc6;
+  --line-strong: #8d9a93;
+  --ink: #14201c;
+  --ink-2: #44524c;
+  --ink-3: #55635c;
+  --on-ink: #f4f6f4;
+
+  --red: #be1b3b;
+  --red-wash: #f7dfe3;
+
+  --by-plate: #1a9a5a;
+  --by-shaft: #2a62c8;
+  --by-hands: #b86e00;
+
+  --stage: #e9edea;
+  --stage-line: #c9d1cc;
+
+  --display: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, sans-serif;
+
+  --t-xs: 12px;
+  --t-s: 13px;
+  --t-m: 15px;
+  --t-l: 19px;
+  --t-xl: 26px;
+  --t-load: 38px;
+  --t-title: 54px;
+
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 40px;
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --floor: #131a18;
+  --panel: #1e2725;
+  --raised: #2a3532;
+  --line: #394642;
+  --line-strong: #73827b;
+  --ink: #edf2ef;
+  --ink-2: #bac6c0;
+  --ink-3: #9aa8a1;
+  --on-ink: #131a18;
+
+  --red: #ff7186;
+  --red-wash: #45262d;
+
+  --by-plate: #37b26f;
+  --by-shaft: #4a86e8;
+  --by-hands: #cf8a12;
+
+  --stage: #18201e;
+  --stage-line: #33403b;
+
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { background: var(--floor); }
+
+body {
+  margin: 0;
+  color: var(--ink);
+  background: var(--floor);
+  font: 400 var(--t-m)/1.5 var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4, p, ol, ul, dl, dd, figure { margin: 0; padding: 0; }
+ol, ul { list-style: none; }
+
+h1, h2, h3, h4 { font-family: var(--display); font-stretch: 75%; font-weight: 700; line-height: 1.1; text-wrap: balance; }
+
+a { color: inherit; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+
+button, select, input { font: inherit; color: inherit; }
+
+button { background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { cursor: default; opacity: .4; }
+
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+[hidden] { display: none !important; }
+
+.num { font-family: var(--display); font-stretch: 87.5%; font-variant-numeric: tabular-nums; }
+
+.quiet { color: var(--ink-3); font-size: var(--t-s); }
+
+.sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+/* ------------------------------------------------------------------ page bar */
+
+.bar {
+  display: flex; align-items: center; gap: var(--s4);
+  height: 48px; padding: 0 var(--s4);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.mark { font: 700 var(--t-l)/1 var(--display); font-stretch: 75%; text-decoration: none; letter-spacing: .01em; white-space: nowrap; }
+.bar .gap { flex: 1; }
+
+.button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 30px; padding: 0 10px;
+  border-radius: 3px;
+  font: 600 var(--t-s)/1 var(--text);
+  color: var(--ink-2);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.button:hover:not(:disabled) { background: var(--raised); color: var(--ink); }
+.button[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+.button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.button svg .solid { fill: currentColor; stroke: none; }
+.button.icon { width: 32px; padding: 0; }
+.button.main { background: var(--ink); color: var(--on-ink); }
+.button.main:hover:not(:disabled) { background: var(--ink-2); color: var(--on-ink); }
+
+.select {
+  height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 3px;
+  background: var(--panel); font-size: var(--t-s); max-width: 260px;
+}
+
+/* ------------------------------------------------------------ referee lights */
+
+.light { display: inline-block; width: 10px; height: 10px; flex: none; border-radius: 50%; border: 1.5px solid var(--line-strong); background: var(--raised); }
+.light.warn { border-color: var(--red); background: linear-gradient(90deg, var(--red) 50%, transparent 50%); }
+.light.fault { border-color: var(--red); background: var(--red); }
+.light.unjudged { height: 2px; border: 0; border-radius: 0; background: var(--line-strong); }
+.light.failed { border: 0; border-radius: 0; background: var(--red); clip-path: polygon(18% 0, 50% 32%, 82% 0, 100% 18%, 68% 50%, 100% 82%, 82% 100%, 50% 68%, 18% 100%, 0 82%, 32% 50%, 0 18%); }
+
+/* ------------------------------------------------------------------ messages */
+
+.message { max-width: 62ch; margin: 12vh auto; padding: var(--s5); }
+.message h1 { font-size: var(--t-xl); margin-bottom: var(--s3); }
+.message p { margin-bottom: var(--s3); color: var(--ink-2); }
+code, .code { font: 500 .93em/1.5 "Cascadia Mono", Consolas, monospace; background: var(--raised); padding: 1px 5px; border-radius: 2px; overflow-wrap: anywhere; }
+
+.tip {
+  position: fixed; z-index: 20; pointer-events: none; max-width: 280px;
+  padding: 7px 10px; border-radius: 3px;
+  background: var(--ink); color: var(--on-ink); font-size: var(--t-s); line-height: 1.4;
+}
+.tip b { font-family: var(--display); font-stretch: 87.5%; font-size: var(--t-m); }
+
+dialog.help {
+  border: 0; border-radius: 4px; padding: var(--s5); width: min(520px, 92vw);
+  background: var(--panel); color: var(--ink);
+}
+dialog.help::backdrop { background: rgb(8 14 12 / .55); }
+dialog.help h2 { font-size: var(--t-xl); margin-bottom: var(--s4); }
+dialog.help dl { display: grid; grid-template-columns: auto 1fr; gap: 7px var(--s4); font-size: var(--t-s); }
+dialog.help dt { display: flex; gap: 4px; }
+kbd { font: 600 var(--t-xs)/1 var(--text); padding: 4px 7px; border-radius: 3px; background: var(--raised); border: 1px solid var(--line); }
+dialog.help form { margin-top: var(--s5); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .button { transition: background-color .12s, color .12s; }
+}

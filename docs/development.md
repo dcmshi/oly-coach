@@ -132,6 +132,7 @@ Rules live in `analysis.py`, in the function for the lift:
 | Snatch, clean, pull of a clean & jerk: bar | `_pull` |
 | Snatch, clean, pull of a clean & jerk: body | `_pull_body` |
 | Jerk | `_jerk` |
+| Push press | `_push_press` |
 | Squats | `_squat` |
 
 Steps:
@@ -155,6 +156,7 @@ Steps:
    Leave a metric out of `m` when it is not finite.
 6. Published norms in the code are snatch values. In `_pull`, a clean gets the same measurements as
    `info` findings, not judged against them. Do the same for any new bar rule that has no clean norm.
+   A push press is treated the same way beside the jerk's norms.
 7. Add a test with a synthetic case that triggers the rule and one that does not.
 8. Add the metric and the finding to [metrics.md](metrics.md).
 
@@ -176,7 +178,7 @@ A new lift touches these places:
 | `tests/synth.py`, `tests/` | Add a synthetic trajectory and tests for segmentation, classification and metrics |
 | `docs/` | Update [metrics.md](metrics.md), the file-name table in [usage.md](usage.md), and the classification table in [how-it-works.md](how-it-works.md) |
 
-Note that in `analyse`, any lift that is not a squat or a `jerk` falls through to the floor-pull branch
+Note that in `analyse`, any lift that is not a squat, a `jerk` or a `push_press` falls through to the floor-pull branch
 (`segment.pull_reps` and `_pull`). A new lift needs its own branch above that, unless it really is a pull
 from the floor.
 

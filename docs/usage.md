@@ -32,8 +32,8 @@ uv run oly-coach analyze path/to/lift.mp4 --cloud --show
 | flag | default | meaning |
 |---|---|---|
 | `video` (positional) | | Path to the video file. |
-| `--lift` | auto | One of `back_squat`, `front_squat`, `snatch`, `clean_and_jerk`, `clean`, `jerk`. Skips auto-detection and overrides the lift read from the file name. |
-| `--height-cm` | none | The lifter's height in centimetres. Sets the scale for body measurements. Matters when the camera is not side-on. See [Filming](filming.md). |
+| `--lift` | auto | One of `back_squat`, `front_squat`, `snatch`, `clean_and_jerk`, `clean`, `jerk`, `push_press`. Skips auto-detection and overrides the lift read from the file name. |
+| `--height-cm` | none | The lifter's height in centimetres, without shoes. Sets the scale for body measurements, and for the bar's distances and speeds when both plates are tracked (see [The scale](#the-scale)). Recommended whenever you know it. |
 | `--out` | `runs/<video name>` | Output directory. The default uses the file name without its extension. |
 | `--device` | `auto` | `auto`, `directml`, `cuda` or `cpu`. `auto` takes the first available of CUDA, DirectML, then CPU. |
 | `--pose-model` | `balanced` | RTMPose size: `lightweight`, `balanced` or `performance`. |
@@ -48,9 +48,28 @@ uv run oly-coach analyze path/to/lift.mp4 --cloud --show
 | `--retrack-bar` | off | Track the bar again but keep the cached pose. For clips cached by an older version or with a different plate model. |
 | `--classical` | off | Use classical ellipse fitting for the plate even if a learned plate detector model is found. |
 | `--no-classifier` | off | Do not use the learned lift classifier even if a model is found. See [How the lift type is chosen](#how-the-lift-type-is-chosen). |
-| `--cloud` | off | Also build the 3D point-cloud recording `scene.rrd`. |
+| `--cloud` | off | Also build the viewer recording `scene.rrd`: clip, 3D point cloud, body model and coaching side by side. See [the viewer](#scenerrd-the-viewer). |
 | `--cloud-every` | `2` | Use every Nth frame for the point cloud. |
 | `--show` | off | Open the Rerun viewer when the recording is ready. Only has an effect with `--cloud`. |
+
+### The scale
+
+Pixels are turned into metres in one of two ways, and the report's `Scale` line says which.
+
+- **From the plate** (the default): a 450 mm plate of known size in the image. It is exact for a
+  plate seen side-on at the lifter's distance. Off side-on the two plates are at different
+  distances, and the far one is small and often measured short.
+- **From the lifter's height** (with `--height-cm`): the lifter's standing height in the image. It
+  is used for the bar when the bar track has been brought to the lifter's distance, which is the
+  case when both plates are tracked, or one plate whose depth could be read from the lift. A
+  track that still follows a single plate at its own distance keeps the plate's scale.
+
+On 84 lifts from the floor to overhead by one lifter, filmed from behind and to one side, the bar's
+travel came out 12 to 13% short of what the lifter's height allows with the plate's scale, and about
+5% short with the height's (`testbed/check_scale.py`). Squats and jerks agreed within 4% either way.
+Speeds scale the same way, so pass the height when you have it.
+
+If the two scales differ by more than 20%, the report carries a `Scale check` note.
 
 ### Cached tracks
 
@@ -95,7 +114,8 @@ In this order:
 2. The file name, if it names a lift that has an analysis (see [File names](#file-names)).
 3. The learned lift classifier, only when the file name is not recognised at all, pose is available, a
    classifier model is found, and `--no-classifier` was not passed. Its answer is used when its
-   probability is at least 0.6 and the class is one of the six lifts.
+   probability is at least 0.6 and the class is a lift with an analysis. A push press is a jerk to the
+   classifier; if the knees stay straight after the drive, the clip is analysed as a push press.
 4. The rules on the bar path and pose (`segment.classify_lift`).
 
 The command prints the result and where it came from, for example `lift: snatch (file name)`,
@@ -141,7 +161,7 @@ What it does:
   `skipped: no analysis for this exercise yet`.
 - For a file whose name is not recognised, uses the learned lift classifier if a model is found (see
   [How the lift type is chosen](#how-the-lift-type-is-chosen)). If the classifier is confident that the
-  clip is an exercise with no analysis (a press or a pull), the clip is tracked, then skipped with the
+  clip is an exercise with no analysis (`press`, meaning a press without a dip or from behind the neck, or a pull), the clip is tracked, then skipped with the
   same index note.
 - Writes each clip's outputs to `<out>/<relative path without extension>/`.
 - Skips the analysis of a clip that already has `analysis.json` in its output folder, and reuses that
@@ -183,7 +203,7 @@ Each analysed video gets a folder with these files:
 | `review.md`, `review.json` | A vision model's check of the reps (only with `--review` or `oly-coach review`) |
 | `keyframes.jpg` | Contact sheet for checking the reps by eye (not with `--no-keyframes`). See below |
 | `overlay.mp4` | The video with skeleton, plate and bar path drawn on it (not with `--no-video`) |
-| `scene.rrd` | 3D recording for Rerun (only with `--cloud`) |
+| `scene.rrd` | The viewer recording (only with `--cloud`); open with `oly-coach view` |
 | `tracks.npz` | Cached pose and bar tracks |
 
 `analyze` also prints the report to the console.
@@ -192,7 +212,8 @@ Each analysed video gets a folder with these files:
 
 The header gives the lift, the number of reps found, the scale in millimetres per pixel, and the
 lifter height. The height line reads `Lifter height implied by that scale` when it comes from the plate
-scale, and `Lifter height as given` when you passed `--height-cm`.
+scale, and `Lifter height as given` when you passed `--height-cm`. The `Scale` line says whether the
+metres come from the plate or from that height (see [The scale](#the-scale)).
 
 Lines starting with `>` are notes about the whole clip. Read them first:
 
@@ -200,9 +221,10 @@ Lines starting with `>` are notes about the whole clip. Read them first:
 |---|---|
 | `From the file name: ...` | Exercise, set and load parsed from the file name |
 | `Lift type from the pose classifier: ...` | The learned classifier chose the lift, with its probability |
+| `The classifier does not tell a push press from a jerk ...` | It said jerk, but the knees stayed straight after the drive, so the clip was analysed as a push press |
 | `The pose classifier read this as a ..., but no such lift was found ...` | The classifier was confident, but its lift gave no reps, so the rule-based guess was used instead |
 | `Ignored N movement(s) that looked like a lift ...` | A candidate rep was dropped because no plate was in view for it, or the lifter's feet were far from where they stand for the rest of the clip (walking to or past the camera) |
-| `The pose classifier reads this as a ...` | The classifier is confident the clip is an exercise with no analysis (a press or a pull). The lift type was then guessed by the rules |
+| `The pose classifier reads this as a ...` | The classifier is confident the clip is an exercise with no analysis (`press`, which does not include the push press, or a pull). The lift type was then guessed by the rules |
 | `Detected lift: ...` | The lift type was guessed, with the reason |
 | `Camera is about N° off side-on ...` | The view is more than about 32° off side-on, judged from the plate's shape and, when both plates are tracked, from how far apart they appear. Horizontal bar and foot checks are left out. See [Filming](filming.md) |
 | `Scale check: ...` | The plate scale implies a lifter height outside 1.45-2.05 m. Either the camera is oblique (pass `--height-cm`), or the tracked ring is not a 450 mm plate |
@@ -239,6 +261,7 @@ findings lists every metric for that rep. [Metrics and findings](metrics.md) exp
       "start": 30, "end": 170, // frame indices
       "events": {"liftoff": 30, "peak_velocity": 78, ...},
       "metrics": {"peak_velocity_mps": 1.9, ...},
+      "failed": false,         // true: an attempt that was not completed (missed lockout); not counted as a rep
       "findings": [
         {"code": "pull_speed", "severity": "good", "message": "...", "value": 1.9,
          "unit": "m/s", "threshold": "...", "source": "...", "rep": 1}
@@ -248,6 +271,8 @@ findings lists every metric for that rep. [Metrics and findings](metrics.md) exp
   "notes": ["..."],
   "stature_m": 1.75,
   "stature_source": "given",   // "given" (--height-cm), "plate" (from the plate scale), or null
+  "scale_source": "height",    // what m_per_px came from: "height" or "plate"
+  "plate_m_per_px": 0.0042,    // the plate's own scale when the height's is in use, else null
   "filter": {"type": "butterworth", "order": 4, "zero_lag": true, "cutoff_hz": 6.0,
              "residual_analysis_cutoff_hz": 3.0}   // see How it works; the last is a diagnostic
 }
@@ -356,6 +381,8 @@ it in the notes column of `index.md`.
 
 ```
 export OPENROUTER_API_KEY=...            # PowerShell: $env:OPENROUTER_API_KEY = "..."
+                                         # or a line OPENROUTER_API_KEY=... in a .env file in the
+                                         # folder you run from (.env is git-ignored)
 uv run oly-coach analyze clip.mp4 --review
 uv run oly-coach batch path/to/session --review
 uv run oly-coach review runs/session     # review runs that already exist; --again to redo
@@ -398,18 +425,30 @@ it is placed between them; with one, the plate's motion is followed and anchored
 The overlay is the quickest way to check whether to trust a report. If the circle and the path do not
 follow the bar, the numbers are wrong.
 
-### `scene.rrd`
+### `scene.rrd`: the viewer
 
-A [Rerun](https://rerun.io) recording. Open it with:
+A [Rerun](https://rerun.io) recording of the whole analysis. Build it with `--cloud` and open it with:
 
 ```
-uv run rerun runs/<video name>/scene.rrd
+uv run oly-coach analyze clip.mp4 --cloud --body3d     # --body3d adds the body model; optional
+uv run oly-coach view runs/clip
 ```
 
-or pass `--show` to `analyze` to open the viewer directly.
+or pass `--show` to `analyze` to open the viewer as soon as it is built. Nothing leaves your machine,
+and no API key is involved: the coaching text is the rule-based report.
 
-The layout has a 3D view on the left and, on the right, the video, the bar height and the vertical bar
-speed. Scrub the timeline (`time` in seconds or `frame`) to move through the lift.
+Side by side, left to right:
+
+| panel | content |
+|---|---|
+| Clip | The video, with the skeleton, the bar's position and the barbell drawn on. The bar is green where a plate was seen, blue where it was put on the detected shaft, amber where it follows the hands |
+| Point cloud | The room and the lifter in 3D, with a 3D skeleton and the bar path of the current rep coloured by speed. Drag to orbit |
+| Body model | The 3D body model's joints, during lifts only. Present if the run was made with `--body3d`, now or earlier |
+| Coaching: this rep | The findings for the rep under the time cursor. It changes as you scrub |
+| Report / Bar height / Bar speed | Tabs: the whole report, and the two time series |
+
+Scrub the timeline at the bottom (`time` in seconds or `frame`) and every panel follows.
+
 
 | entity | content |
 |---|---|
@@ -418,7 +457,9 @@ speed. Scrub the timeline (`time` in seconds or `frame`) to move through the lif
 | `world/skeleton`, `world/joints` | The 2D keypoints lifted to 3D with the depth map |
 | `world/bar_path/rep_N` | 3D bar path of each rep, coloured by speed |
 | `world/bar_end` | Current bar position |
-| `world/camera/image` | The video frame |
+| `world/camera/image` | The video frame; `skeleton` and `bar/...` under it are the 2D tracking |
+| `body/skeleton`, `body/joints` | The 3D body model, in its own camera frame |
+| `coaching/now`, `coaching/report` | The coaching text for the current rep, and the whole report |
 | `bar/height_m`, `bar/vertical_speed_mps` | Time series |
 
 The scene comes from single-camera depth estimation. It shows the lift in space. It is not accurate
@@ -450,7 +491,7 @@ The exercise text is tested against these patterns in order. The first match win
 | the word `ext`, `extension` or `pull` | recognised, not analysed |
 | `overhead squat` or `snatch balance` | recognised, not analysed |
 | `clean` then `jerk`, with or without `+`, `and` or `&` between them; or `c&j` | `clean_and_jerk` |
-| `push press` | `jerk` |
+| `push press` | `push_press` |
 | `jerk` | `jerk` |
 | `snatch` | `snatch` |
 | `clean` | `clean` |
@@ -460,8 +501,8 @@ The exercise text is tested against these patterns in order. The first match win
 Consequences worth knowing:
 
 - `front_squat.mp4` and `front-squat.mp4` are read as `front squat`.
-- Because order matters, `snatch pull` and `clean pull` are "recognised, not analysed", and a push press
-  is analysed as a jerk.
+- Because order matters, `snatch pull` and `clean pull` are "recognised, not analysed", and a
+  `push press + jerk` complex is analysed as a push press.
 - `clean jerk` and `clean-jerk` are a clean & jerk. A clean followed by anything else before the jerk
   (for example `clean + front squat + jerk`) matches the `jerk` row.
 - Any other name containing the word `squat` (for example a pause squat) is analysed as a back squat.

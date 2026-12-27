@@ -15,14 +15,20 @@ from pathlib import Path
 
 import numpy as np
 
-from . import liftclass, report, video
+from . import liftclass, report, segment, video
 from .analysis import analyse
 from .meta import parse_name
 from .trackers.barbell import fuse
+from .trackers.pose import only_the_lifter
 from .types import LIFTS, BarTrack, PoseTrack
+from .web.library import remember_video
 
 CLASSIFIER_MIN_PROB = 0.6  # below this the learned lift classifier is not trusted over the rule-based guess
 _CLASSIFIER_NOTE = "Lift type from the pose classifier: "
+
+
+class NoPlate(Exception):
+    """No plate was detected in the whole clip."""
 
 
 class Unsupported(Exception):
@@ -126,7 +132,7 @@ def analyze(args: argparse.Namespace) -> int:
                 print(f"cached tracks do not match this run ({changed}); retracking")
             else:
                 if "pose_xy" in z:
-                    pose = PoseTrack(z["pose_xy"], z["pose_conf"])
+                    pose = only_the_lifter(PoseTrack(z["pose_xy"], z["pose_conf"]), meta.fps)
                 plates = _cached_plates(z)
                 if getattr(args, "retrack_bar", False):
                     print(f"using the cached pose ({cache}); tracking the bar again")
@@ -142,7 +148,7 @@ def analyze(args: argparse.Namespace) -> int:
 
             est = PoseEstimator(mode=args.pose_model, device=args.device)
             print(f"pose: RTMPose ({args.pose_model}) on {est.device}")
-            pose = track_lifter(video.frames(src), est, _progress("pose", meta.n_frames))
+            pose = only_the_lifter(track_lifter(video.frames(src), est, _progress("pose", meta.n_frames)), meta.fps)
         from .trackers.barbell import background_model, track_plates
         from .trackers.plates import PlateDetector
 
@@ -190,6 +196,10 @@ def analyze(args: argparse.Namespace) -> int:
         filled = _fill_gaps(src, out, plates, pose, meta.fps, args.device, args.retrack)
         if filled is not None:
             bar = filled[0]
+    if not (np.isfinite(bar.radius_px) & (bar.conf > 0.3)).any():
+        # Without one plate there is no scale and no bar path worth the name; say so instead of failing deeper down.
+        raise NoPlate("no plate was found anywhere in this clip, so the bar could not be tracked or measured. "
+                      "Check that full-size plates are in view; a front view, where the plates are edge-on, does not work.")
     res = analyse(bar, meta.fps, pose, lift=lift, height_m=height)
     if guess and lift and not res.analysis.reps:
         # The classifier can be confidently wrong. If its lift is nowhere in the bar path, see what the rules find.
@@ -199,6 +209,11 @@ def analyze(args: argparse.Namespace) -> int:
                                            "but no such lift was found in the bar path, so the lift type was guessed.")
             source = f"auto-detected; classifier's {lift.replace('_', ' ')} {guess[1]:.2f} found no reps"
             res, guess = rules, None
+    pressed = bool(guess and lift == "jerk" and pose is not None and segment.pressed_out(pose, res.analysis.reps))
+    if pressed:  # the classifier learnt both as one class; the knees after the drive tell them apart
+        lift, source = "push_press", source + ", a push press by the knees"
+        res = analyse(bar, meta.fps, pose, lift=lift, height_m=height)
+    body = None
     if getattr(args, "body3d", False):
         body = _body3d(src, out, res, pose, meta.fps, args.device, args.retrack)
         if body is not None:
@@ -206,7 +221,10 @@ def analyze(args: argparse.Namespace) -> int:
             res = analyse(bar, meta.fps, pose, lift=res.analysis.lift, height_m=height, body3d=body)
             res.analysis.notes[:0] = notes
     if guess and lift:
-        res.analysis.notes.insert(0, f"{_CLASSIFIER_NOTE}{lift.replace('_', ' ')} ({guess[1]:.2f}).")
+        if pressed:
+            res.analysis.notes.insert(0, "The classifier does not tell a push press from a jerk. The knees stayed straight "
+                                         "after the drive, so this is taken as a push press.")
+        res.analysis.notes.insert(0, f"{_CLASSIFIER_NOTE}{guess[0].replace('_', ' ')} ({guess[1]:.2f}).")
     elif guess:
         res.analysis.notes.insert(0, f"The pose classifier reads this as a {guess[0]} ({guess[1]:.2f}). There is no "
                                      "dedicated analysis for this exercise yet, so the lift type below was guessed.")
@@ -219,6 +237,7 @@ def analyze(args: argparse.Namespace) -> int:
             label += " There is no dedicated analysis for this exercise yet, so the lift type below was guessed."
         res.analysis.notes.insert(0, label)
     md, js = report.write(res, out, title=src.name)
+    remember_video(out, src)  # for `serve`, which plays it
 
     from .viz.plots import summary_figure
 
@@ -237,8 +256,15 @@ def analyze(args: argparse.Namespace) -> int:
     if args.cloud:
         from .viz.scene3d import log_scene
 
+        if body is None and (out / "body3d.npz").exists():  # from an earlier run with --body3d: shown, not measured from
+            from . import body3d as body3d_pass
+
+            try:
+                body = body3d_pass.load(out / "body3d.npz")
+            except (body3d_pass.Body3DError, OSError, ValueError, KeyError, zipfile.BadZipFile):
+                body = None
         written.append(log_scene(src, out / "scene.rrd", res, bar, pose, every=args.cloud_every, device=args.device,
-                                 spawn=args.show))
+                                 spawn=args.show, body3d=body, title=src.name))
 
     if getattr(args, "quiet", False):
         print(f"  {res.analysis.lift} ({source}): {len(res.analysis.reps)} reps -> {out}")
@@ -480,7 +506,7 @@ def batch(args: argparse.Namespace) -> int:
             bad = review.problems(json.loads(reviewed.read_text(encoding="utf-8"))["review"])
             note = "; ".join(filter(None, [note, "review: " + ("; ".join(bad) if bad else "agrees")]))
         lines.append(f"| [{rel.as_posix()}](<{rel.with_suffix('').as_posix()}/report.md>) | {d['lift'].replace('_', ' ')}{origin} | "
-                     f"{clip.load_text} | {len(d['reps'])} | {', '.join(f'{v:.2f}' for v in speeds if v is not None)} | "
+                     f"{clip.load_text} | {_rep_count(d['reps'])} | {', '.join(f'{v:.2f}' for v in speeds if v is not None)} | "
                      f"{', '.join(flags)} | {note} |")
     out_root.mkdir(parents=True, exist_ok=True)
     (out_root / "index.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -489,6 +515,34 @@ def batch(args: argparse.Namespace) -> int:
         print(f"{crashed} clip(s) crashed and were left as they were. Run the same command again to redo them; "
               "the clips that finished are not redone.")
     return 1 if crashed else 0
+
+
+def _rep_count(reps: list[dict]) -> str:
+    """Completed reps for the index, with failed attempts named apart."""
+    failed = sum(bool(r.get("failed")) for r in reps)
+    return f"{len(reps) - failed}" + (f" + {failed} failed" if failed else "")
+
+
+def view(args: argparse.Namespace) -> int:
+    """Open a run's viewer recording: clip, point cloud, body model and coaching side by side."""
+    target = Path(args.run)
+    scene = target if target.suffix == ".rrd" else target / "scene.rrd"
+    if not scene.exists():
+        print(f"{scene} does not exist. Build it with: oly-coach analyze <video> --cloud --out {target}"
+              "  (add --body3d for the body model)", file=sys.stderr)
+        return 1
+    return subprocess.run(_viewer_command(scene), check=False).returncode
+
+
+def _viewer_command(scene: Path) -> list[str]:
+    return [sys.executable, "-m", "rerun", str(scene)]
+
+
+def serve_cmd(args: argparse.Namespace) -> int:
+    """Browse finished runs in the web UI."""
+    from .web.server import serve
+
+    return serve(args.folder, args.videos, args.port, args.open)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -546,6 +600,15 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--in-process", action="store_true",
                    help="analyse every clip in this process instead of one process per clip (a crash then ends the batch)")
     b.set_defaults(fn=batch)
+    v = sub.add_parser("view", help="open a run's viewer: clip, point cloud, body model and coaching side by side")
+    v.add_argument("run", help="a run folder made with analyze --cloud, or a scene.rrd file")
+    v.set_defaults(fn=view)
+    s = sub.add_parser("serve", help="browse finished runs in a web page on this machine: sessions, clips, charts, coaching")
+    s.add_argument("folder", help="a folder of runs (as written by batch), or a single run folder")
+    s.add_argument("--videos", help="where the clips are, for runs that do not record it: a folder laid out like the runs")
+    s.add_argument("--port", type=int, help="port on 127.0.0.1 (default: the first free one from 8421)")
+    s.add_argument("--open", action="store_true", help="open the page in the default browser")
+    s.set_defaults(fn=serve_cmd)
     c = sub.add_parser("_clip")  # what batch starts for each clip; not for use by hand
     c.add_argument("job")
     c.set_defaults(fn=_clip)
@@ -555,7 +618,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--again", action="store_true", help="redo runs that already have a review")
     r.set_defaults(fn=review_cmd)
     args = p.parse_args(argv)
-    return args.fn(args)
+    try:
+        return args.fn(args)
+    except NoPlate as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

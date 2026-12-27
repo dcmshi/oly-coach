@@ -12,6 +12,13 @@
    be the lifter's height in shoes. This compares the plate's scale with the scale at the
    lifter's depth, so it also shows a plate that is nearer the camera than the lifter is.
 
+3. Reach, if the height is given. In a snatch or a clean and jerk the bar goes from the floor,
+   where its centre is 0.225 m up, to arm's length overhead. How high that is follows from the
+   lifter's height (about 1.13 of it in a snatch grip and 1.23 in a jerk grip, plus the shoe),
+   so the bar's travel as the run measured it can be compared with what the body allows. The
+   two factors are rough, good to a few percent, but this check does not depend on any
+   keypoint being in the right place, only on the bar track and the run's scale.
+
 Reads `analysis.json` and `tracks.npz` from each run folder; changes nothing.
 """
 
@@ -27,6 +34,24 @@ import numpy as np
 
 G = 9.81
 SHOE_M = 0.02  # heel of a lifting shoe under the ankle
+FLOOR_M = 0.225  # height of the bar's centre with full-size plates on the floor
+OVERHEAD = {"snatch": (1.13, "recovery_end"), "clean_and_jerk": (1.23, "jerk_end")}  # bar height at arm's length
+#                                                  overhead as a multiple of standing height, and the event it is read at
+
+
+def reach(got: dict[str, Any], y_up_px: np.ndarray, height_m: float) -> list[float]:
+    """For each rep from the floor to overhead: the bar's travel as measured, over what the lifter's height allows."""
+    if got.get("lift") not in OVERHEAD:
+        return []
+    factor, top = OVERHEAD[got["lift"]]
+    expected = factor * height_m + SHOE_M - FLOOR_M
+    out = []
+    for r in got.get("reps", []):
+        a, b = r["events"].get("liftoff"), r["events"].get(top)
+        if a is None or b is None or not (np.isfinite(y_up_px[a]) and np.isfinite(y_up_px[b])):
+            continue
+        out.append(float((y_up_px[b] - y_up_px[a]) * got["m_per_px"] / expected))
+    return out
 
 
 def falls(y_up: np.ndarray, ok: np.ndarray, fps: float, m_per_px: float,
@@ -81,7 +106,7 @@ def check(run: Path, height_m: float | None) -> dict[str, Any] | None:
     stature = got.get("stature_m") if got.get("stature_source") == "plate" else None
     return {
         "run": str(run), "lift": got.get("lift"), "falls_g": [x / G for x in acc],
-        "stature_m": stature,
+        "stature_m": stature, "reach": reach(got, y, height_m) if height_m else [],
         "stature_ratio": stature / (height_m + SHOE_M) if stature and height_m else None,
     }  # fmt: skip
 
@@ -115,6 +140,9 @@ def main(argv: list[str] | None = None) -> int:
         for name in [*lifts, None]:
             v = [r["stature_ratio"] for r in rows if name in (None, r["lift"]) and r["stature_ratio"]]
             print(f"  {name or 'all':<16} {spread(v)}")
+        print("\nbar travel from the floor to overhead, over what that height allows (1.00 = scale right, give or take 0.03):")
+        for name in [n for n in lifts if n in OVERHEAD]:
+            print(f"  {name:<16} {spread([x for r in rows if r['lift'] == name for x in r['reach']])}")
     if args.clips:
         print()
         for r in rows:

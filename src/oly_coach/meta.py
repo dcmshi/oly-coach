@@ -16,7 +16,7 @@ _EXERCISES: list[tuple[str, str | None]] = [
     (r"\b(ext|extension|pull)\b", None),  # pulls and extensions: bar never goes overhead or to the rack
     (r"overhead squat|snatch balance", None),
     (r"clean\s*(\+|and|&)?\s*jerk|\bc\s*&\s*j\b", "clean_and_jerk"),
-    (r"push press", "jerk"),
+    (r"push press", "push_press"),
     (r"jerk", "jerk"),
     (r"snatch", "snatch"),
     (r"clean", "clean"),

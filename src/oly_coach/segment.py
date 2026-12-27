@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -9,10 +10,11 @@ from scipy.signal import find_peaks
 
 from .kinematics import BarKinematics
 from .signal import fill_gaps
-from .types import PoseTrack
+from .types import PoseTrack, RepAnalysis
 
 STILL = 0.08  # m/s; below this the bar is treated as stationary
 MAX_PULL_SPEED = 4.0  # m/s; a pull from the floor faster than this is a tracking jump
+RACKED = 0.45  # torso lengths; hands holding a bar on the shoulders are no further than this above or below them
 
 
 @dataclass
@@ -395,14 +397,37 @@ def _looks_like_jerk(k: BarKinematics, pose: PoseTrack | None, j: dict[str, int]
     if pose is None:
         return True
     s = pose.side()
-    wrist, shoulder, hip, nose = (fill_gaps(pose.point(n), max_gap=10) for n in
+    wrist, shoulder, hip, nose = (fill_gaps(pose.point(n), max_gap=10)[:, 1] for n in
                                   (f"{s}_wrist", f"{s}_shoulder", f"{s}_hip", "nose"))
     a, z = j["jerk_dip_start"], j["jerk_end"]
-    if not np.isfinite([wrist[a, 1], shoulder[a, 1], hip[a, 1], wrist[z, 1], nose[z, 1]]).all():
+    if not np.isfinite([wrist[a], shoulder[a], hip[a], wrist[z], nose[z]]).all():
         return False
-    torso = hip[a, 1] - shoulder[a, 1]
-    racked = torso > 0 and abs(wrist[a, 1] - shoulder[a, 1]) < 0.45 * torso
-    return bool(racked and wrist[z, 1] < nose[z, 1])  # image y grows downward
+
+    def about(y: np.ndarray, i: int) -> float:  # over five frames: a wrist is now and then misplaced for one
+        return float(np.nanmedian(y[max(0, i - 2): i + 3]))
+
+    torso = about(hip - shoulder, a)
+    racked = torso > 0 and abs(about(wrist - shoulder, a)) < RACKED * torso
+    return bool(racked and about(wrist - nose, z) < 0)  # image y grows downward
+
+
+def pressed_out(pose: PoseTrack, reps: Sequence[Rep | RepAnalysis], straight: float = 160.0) -> bool | None:
+    """Whether the bar was pressed to the top on straight legs (a push press), not caught on bent ones (a jerk).
+
+    In a jerk the lifter drops under the bar, so the knees bend again after the drive, whether the
+    feet split or not. In a push press they stay straight. Reads the more bent knee from peak drive
+    speed to the catch and takes the typical rep. None when the knees were not seen.
+    On the footage this was set on, push presses stayed above 170 degrees and jerks went below 147.
+    """
+    knee, bend = _knee_angle(pose), []
+    for r in reps:
+        ev = r.events
+        window = range(ev["jerk_peak_velocity"], max(ev["jerk_peak_height"], ev["jerk_catch"]) + 1)
+        near = [knee[max(0, i - 2): i + 3] for i in window]
+        steady = [float(np.nanmedian(w)) for w in near if np.isfinite(w).any()]
+        if steady:
+            bend.append(min(steady))
+    return bool(np.median(bend) > straight) if bend else None
 
 
 def feet_travel(pose: PoseTrack) -> np.ndarray:
@@ -434,6 +459,10 @@ def classify_lift(k: BarKinematics, pose: PoseTrack | None = None) -> tuple[str,
     Uses where the bar starts (floor vs shoulders), whether it ends overhead,
     whether there is a pause at the shoulders before going overhead, and for
     squats whether the bar sits in front of or behind the shoulders.
+
+    With pose, a drive from the shoulders to overhead is looked for before a squat: no squat has
+    one, while the dip of a jerk is a shallow squat, and passes for one if the scale is a little
+    off. Without pose nothing shows where the hands end, so there the squat is looked for first.
     """
     floor = floor_level(k, pose)
     travel = float(np.ptp(k.y))
@@ -442,7 +471,7 @@ def classify_lift(k: BarKinematics, pose: PoseTrack | None = None) -> tuple[str,
         pulls = on_the_platform(pulls, pose)
     if pulls and travel > 0.6:
         r = pulls[0]
-        if "jerk_end" in r.events:
+        if any("jerk_end" in p.events for p in pulls):  # a complex may open with cleans alone
             return "clean_and_jerk", "bar left the floor, paused at the shoulders, then was driven overhead"
         overhead = _bar_overhead(k, pose, r.events["recovery_end"])
         if overhead is None:
@@ -451,15 +480,20 @@ def classify_lift(k: BarKinematics, pose: PoseTrack | None = None) -> tuple[str,
             overhead = total > 1.25
         return ("snatch", "bar went from the floor to overhead in one movement") if overhead else (
             "clean", "bar went from the floor to the shoulders")
-    squats = squat_reps(k, pose=pose)
+    squats = [r for r in squat_reps(k, pose=pose) if pose is None or not _hands_hang(pose, r)]
+    drives = jerk_reps(k, pose) if pose is not None or not squats else []
+    if drives:
+        pressed = pressed_out(pose, drives) if pose is not None else None
+        if pressed:
+            return "push_press", "bar started at the shoulders and was driven overhead, the knees staying straight under it"
+        return "jerk", ("bar started at the shoulders and was driven overhead"
+                        + (" (knees not seen, so a push press cannot be told from a jerk)" if pressed is None else ""))
     if squats:
         front = _bar_in_front(k, pose, squats[0].start)
         if front is None:
             return "back_squat", "bar dipped and returned from a standing start (no pose to tell front from back)"
         return ("front_squat", "bar racked in front of the shoulders, elbows forward") if front else (
             "back_squat", "bar carried behind the shoulders")
-    if jerk_reps(k, pose):
-        return "jerk", "bar started at the shoulders and was driven overhead"
     return "back_squat", "could not identify the lift from the bar path; defaulting"
 
 
@@ -480,6 +514,25 @@ def _starts_on_floor(k: BarKinematics, pose: PoseTrack | None, frame: int, floor
                         and (ankle[1] - wrist[1]) * k.m_per_px < 0.55)
     first = int(np.argmax(k.valid))
     return bool(k.y[first] - floor < 0.25 * travel)
+
+
+def _hands_hang(pose: PoseTrack, r: Rep) -> bool:
+    """Whether the hands are well below the shoulders at the start, the bottom or the end of a squat candidate.
+
+    A squat is done with the hands on a bar at the shoulders. With no plate in sight the bar track
+    follows the hands, and those of a lifter walking to the rack or to the camera go down and up
+    again beside the hips. Hands that are not seen are not said to hang.
+    """
+    s = pose.side()
+    wrist, shoulder, hip = (fill_gaps(pose.point(f"{s}_{n}"), max_gap=10)[:, 1] for n in ("wrist", "shoulder", "hip"))
+
+    def about(y: np.ndarray, i: int) -> float:  # over five frames, like the hands of a jerk
+        near = y[max(0, i - 2): i + 3]
+        return float(np.nanmedian(near)) if np.isfinite(near).any() else float("nan")
+
+    torso = about(hip - shoulder, r.start)  # standing, so close to its full length
+    # image y grows downward; a comparison with NaN is False
+    return any(about(wrist - shoulder, i) > RACKED * torso for i in (r.start, r.events["bottom"], r.end))
 
 
 def _bar_overhead(k: BarKinematics, pose: PoseTrack | None, frame: int) -> bool | None:

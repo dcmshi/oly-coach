@@ -5,7 +5,7 @@ import pytest
 
 from oly_coach import analysis
 from oly_coach.analysis import HORIZONTAL, analyse, trajectory_type
-from oly_coach.types import KP, PoseTrack
+from oly_coach.types import KP, LIFTS, BarTrack, PoseTrack
 
 from . import synth
 from .synth import codes
@@ -394,6 +394,41 @@ def test_jerk_dip_depth_relative_to_stature(dip, code, severity):
 
 def test_jerk_dip_depth_needs_stature():
     assert not {"jerk_dip_deep", "jerk_dip_shallow"} & set(one(analyse(synth.jerks(dip=0.26), FPS, lift="jerk")))
+
+
+def test_push_press_is_measured_like_a_jerk_but_not_judged_by_jerk_norms():
+    """A dip a jerk would be told off for: here it is stated, beside the jerk's value, and nothing more."""
+    bar = synth.push_presses(reps=2, dip=0.26)
+    pose = synth.pose_for_rack(bar, rack="front")
+    res = analyse(bar, FPS, pose, lift="push_press")
+    assert res.analysis.lift == "push_press" and len(res.analysis.reps) == 2
+    as_jerk = analyse(bar, FPS, pose, lift="jerk").analysis.reps
+    for r, j in zip(res.analysis.reps, as_jerk):
+        assert codes(r) == dict.fromkeys(("press_dip", "press_dip_forward", "press_reversal", "press_drive"), "info")
+        assert all(f.source == analysis.NO_PRESS_NORM and f.threshold.startswith("jerk: ") for f in r.findings)
+        assert codes(j)["jerk_dip_deep"] == "warn"
+        assert r.metrics == {k: v for k, v in j.metrics.items() if k != "jerk_drop_to_catch_m"}  # nothing is dropped under
+        assert r.events == j.events
+    blind = analyse(bar, FPS, lift="push_press").analysis.reps[0]
+    assert "press_dip" not in codes(blind) and "press_drive" in codes(blind)  # the lifter's height is not known
+    oblique = analyse(synth.with_aspect(bar, 0.7), FPS, pose, lift="push_press").analysis.reps[0]
+    assert "press_dip_forward" not in codes(oblique) and "press_dip" in codes(oblique)
+
+
+def test_a_clean_behind_a_passer_by_is_still_a_rep():
+    """The skeleton hops to someone in front for half the pull; the lifter never left the platform."""
+    from oly_coach.trackers.pose import only_the_lifter
+
+    bar = synth.repeat_from_floor(synth.clean(), 2)
+    pose = synth.pose_for_pull(bar)
+    second = analyse(bar, FPS, pose, lift="clean").analysis.reps[1]
+    passing = PoseTrack(pose.xy_px.copy(), pose.conf)
+    span = slice(second.start + 20, second.start + 80)
+    passing.xy_px[span] = pose.xy_px[0] * 1.5 + np.stack([np.linspace(500, -200, 60), np.zeros(60)], axis=1)[:, None]
+    assert len(analyse(bar, FPS, passing, lift="clean").analysis.reps) == 1  # taken for the lifter walking about
+    res = analyse(bar, FPS, only_the_lifter(passing, FPS), lift="clean")
+    assert [(r.start, r.end) for r in res.analysis.reps] == [
+        (r.start, r.end) for r in analyse(bar, FPS, pose, lift="clean").analysis.reps]
 
 
 def test_jerk_findings_in_a_clean_and_jerk_share_the_rep():
@@ -794,7 +829,7 @@ def test_detected_lift_note_only_when_auto_detected(snatch_bar):
     assert not has_note(analyse(snatch_bar, FPS, lift="snatch"), "Detected lift")
 
 
-@pytest.mark.parametrize("lift", ["snatch", "clean", "clean_and_jerk", "jerk", "back_squat", "front_squat"])
+@pytest.mark.parametrize("lift", LIFTS)
 def test_no_rep_found_is_reported_not_raised(lift):
     t = np.arange(0, 4, 1 / FPS)
     bar = synth.to_track(0 * t, 0.05 * np.sin(2 * np.pi * 0.5 * t))
@@ -891,3 +926,77 @@ def test_a_second_jerk_after_a_clean_and_jerk_is_a_rep_of_its_own(tmp_path):
     # one jerk only: nothing is invented from the bar being held overhead and lowered
     assert len(analyse(synth.clean_and_jerk(), synth.FPS, None, lift="clean_and_jerk").analysis.reps) == 1
     assert len(analyse(bar, synth.FPS, None, lift="clean").analysis.reps) == 1  # and only where a jerk is expected
+
+
+# ------------------------------------------------------------------ the bar's scale from the lifter's height
+
+
+def test_height_sets_the_bars_scale_when_the_track_is_at_the_lifters_depth(snatch_bar, snatch_pose):
+    """A plate that reads 10% small makes every distance 10% short; the lifter's height puts it right."""
+    from oly_coach.trackers.barbell import stature_px
+
+    true_scale = analyse(snatch_bar, FPS, snatch_pose).bar.m_per_px
+    height = stature_px(snatch_pose) * true_scale
+    small = BarTrack(snatch_bar.xy_px, snatch_bar.radius_px / 0.9, snatch_bar.conf, snatch_bar.aspect)  # scale reads 0.9 of true
+    plain = analyse(small, FPS, snatch_pose, lift="snatch")
+    assert plain.bar.m_per_px == pytest.approx(0.9 * true_scale) and plain.plate_m_per_px is None
+
+    kept = analyse(small, FPS, snatch_pose, lift="snatch", height_m=height)  # a track at a plate's own depth keeps its scale
+    assert kept.bar.m_per_px == pytest.approx(0.9 * true_scale) and kept.plate_m_per_px is None and kept.stature_given
+
+    small.at_lifter = True
+    fixed = analyse(small, FPS, snatch_pose, lift="snatch", height_m=height)
+    assert fixed.bar.m_per_px == pytest.approx(true_scale) and fixed.plate_m_per_px == pytest.approx(0.9 * true_scale)
+    a, b = plain.analysis.reps[0].metrics["peak_velocity_mps"], fixed.analysis.reps[0].metrics["peak_velocity_mps"]
+    assert b / a == pytest.approx(1 / 0.9, rel=0.01)
+    assert not any(n.startswith("Scale check") for n in fixed.analysis.notes)  # 10% apart is not alarming
+    assert analyse(small, FPS, snatch_pose, lift="snatch").bar.m_per_px == pytest.approx(0.9 * true_scale)  # no height given
+
+    way_off = BarTrack(snatch_bar.xy_px, snatch_bar.radius_px / 0.6, snatch_bar.conf, snatch_bar.aspect, at_lifter=True)
+    notes = analyse(way_off, FPS, snatch_pose, lift="snatch", height_m=height).analysis.notes
+    assert any(n.startswith("Scale check: distances and speeds are scaled to the height given") for n in notes)
+
+
+# ------------------------------------------------------------------ failed attempts
+
+
+def _arms(pose: PoseTrack, frames: slice, bend: float, sides: str = "lr") -> PoseTrack:
+    """Put the elbows `bend` arm-lengths off the shoulder-wrist line in those frames (0 = straight arms)."""
+    xy = pose.xy_px.copy()
+    for s in sides:
+        sh, wr = xy[frames, KP[f"{s}_shoulder"]], xy[frames, KP[f"{s}_wrist"]]
+        xy[frames, KP[f"{s}_elbow"]] = (sh + wr) / 2 + (bend * np.linalg.norm(wr - sh, axis=1))[:, None] * np.array([1.0, 0.0])
+    return PoseTrack(xy, pose.conf.copy())
+
+
+def test_an_attempt_that_never_locks_out_is_a_failed_attempt_not_a_rep():
+    from oly_coach import report
+
+    bar = synth.push_presses(reps=4)
+    pose = _arms(synth.pose_for_rack(bar, rack="front"), slice(None), 0.0)  # arms straight throughout
+    good = analyse(bar, FPS, pose, lift="push_press")
+    assert len(good.analysis.reps) == 4 and not any(r.failed for r in good.analysis.reps)
+
+    last = good.analysis.reps[-1]
+    end = last.events["jerk_end"]
+    low = BarTrack(bar.xy_px.copy(), bar.radius_px, bar.conf, bar.aspect)
+    k = good.bar
+    low.xy_px[last.events["jerk_peak_velocity"]:, 1] += 0.14 / k.m_per_px  # the last one stops 14 cm short
+    bent = _arms(pose, slice(end - 20, end + 20), 0.45)
+    res = analyse(low, FPS, bent, lift="push_press")
+    failed = [r for r in res.analysis.reps if r.failed]
+    assert [r.index for r in failed] == [res.analysis.reps[-1].index]
+    f = failed[0].findings[0]
+    assert (f.code, f.severity) == ("missed_lockout", "fault") and "not counted as a rep" in f.message and "cm below" in f.message
+    assert failed[0].metrics["lockout_elbow_deg"] < 160
+    text = report.to_markdown(res)
+    assert f"**Reps found:** {len(res.analysis.reps) - 1} (and 1 failed attempt)" in text and "(failed attempt)" in text
+    assert report.to_dict(res)["reps"][-1]["failed"] is True
+
+    # one arm reading bent (it points at the camera) is not a miss, and neither are bent arms with the bar at full height
+    assert not any(r.failed for r in analyse(low, FPS, _arms(pose, slice(end - 20, end + 20), 0.45, "l"), lift="push_press").analysis.reps)
+    assert not any(r.failed for r in analyse(bar, FPS, bent, lift="push_press").analysis.reps)
+    # with fewer than three reps there is nothing to compare the bar's height with, so nothing is failed
+    two = synth.push_presses(reps=2)
+    assert not any(r.failed for r in analyse(two, FPS, _arms(synth.pose_for_rack(two, rack="front"), slice(None), 0.45),
+                                             lift="push_press").analysis.reps)
