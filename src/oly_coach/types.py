@@ -126,4 +126,4 @@ class LiftAnalysis:
     reps: list[RepAnalysis] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     horizontal: dict = field(default_factory=dict)  # how far the forward and backward numbers can be trusted
-    consistency: dict[str, float] = field(default_factory=dict)  # how alike the paths of the reps are
+    consistency: dict = field(default_factory=dict)  # how alike the paths of the reps are, and of which part of them

@@ -119,7 +119,7 @@ They are described in [the test bed README](../testbed/README.md).
 | command | question it answers |
 |---|---|
 | `uv run python testbed/check_truth.py runs/session --truth truth.json` | are the rep counts and lift types what a person saw on the sheets? |
-| `uv run python testbed/check_scale.py runs/session --height-cm 175` | is the metric scale right, judged by gravity and by your height? |
+| `uv run python testbed/check_scale.py runs/session --height-cm 175` | is the metric scale right, judged by gravity and by your height? Better: by [a tape measure](../testbed/README.md#against-a-tape-measure) |
 | `uv run python testbed/validate_body3d.py ...` | how close are the joint angles to motion capture? |
 
 To bring a session up to date after a change to bar tracking, without redoing pose:

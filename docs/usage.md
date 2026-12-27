@@ -35,6 +35,7 @@ uv run oly-coach analyze path/to/lift.mp4 --cloud --show
 | `--lift` | auto | One of `back_squat`, `front_squat`, `snatch`, `clean_and_jerk`, `clean`, `jerk`, `push_press`. Skips auto-detection and overrides the lift read from the file name. |
 | `--height-cm` | none | The lifter's height in centimetres, without shoes. Sets the scale for body measurements, and for the bar's distances and speeds when both plates are tracked (see [The scale](#the-scale)). Recommended whenever you know it. |
 | `--out` | `runs/<video name>` | Output directory. The default uses the file name without its extension. |
+| `--focal-px` | 0.86 of the longer side | The camera's focal length, in pixels of the video. See [The camera's focal length](#the-cameras-focal-length). |
 | `--device` | `auto` | `auto`, `directml`, `cuda` or `cpu`. `auto` takes the first available of CUDA, DirectML, then CPU. |
 | `--pose-model` | `balanced` | RTMPose size: `lightweight`, `balanced` or `performance`. |
 | `--no-pose` | off | Track the bar only. Body checks are skipped and the lifter is assumed to face image right. |
@@ -64,12 +65,49 @@ Pixels are turned into metres in one of two ways, and the report's `Scale` line 
   case when both plates are tracked, or one plate whose depth could be read from the lift. A
   track that still follows a single plate at its own distance keeps the plate's scale.
 
-On 84 lifts from the floor to overhead by one lifter, filmed from behind and to one side, the bar's
-travel came out 12 to 13% short of what the lifter's height allows with the plate's scale, and about
-5% short with the height's (`testbed/check_scale.py`). Squats and jerks agreed within 4% either way.
-Speeds scale the same way, so pass the height when you have it.
+The height is read where the lifter stands upright, which is mostly between lifts. People step back
+from the bar, and from an oblique camera that is a step nearer or farther away, up to 7% of scale in the
+clips tried. So the scale is then moved to where the lifts are done, judged by how far down the picture the
+ankles are ([how](how-it-works.md#the-scale-where-the-lift-is)). That takes a camera within 5° of
+level, uprights in the room that show it is, and both ankles in view. Otherwise the scale stays as read where
+the lifter stands, and the `Scale` line says why.
+
+On 84 lifts from the floor to overhead by one lifter, filmed about 40° off side-on, this is the bar's travel
+over what the lifter's height allows (`testbed/check_scale.py`; 1.00 would be right, but that yardstick is itself only
+good to about 3%):
+
+| scale | snatch | sd between clips | clean and jerk | sd between clips |
+|---|---|---|---|---|
+| plate | 0.87 | 0.017 | 0.90 | 0.019 |
+| height, where they stand | 0.96 | 0.045 | 0.96 | 0.015 |
+| height, where they lift | 0.97 | 0.017 | 0.96 | 0.019 |
+
+What moving the scale buys is snatch speeds that can be compared from one session to the next: filmed from in front they
+had read up to 7% high, from behind up to 5% low. It does not help the clean and jerk. In squats, jerks from the
+rack and push presses it makes the scale about 1% larger, 3% at most.
+Speeds scale the same way as distances, so pass the height when you have it.
+
+Reps and their events are found with the lifter's own body as the ruler, not with this scale, so their number and
+their events do not depend on it.
 
 If the two scales differ by more than 20%, the report carries a `Scale check` note.
+
+### The camera's focal length
+
+How wide the camera sees. The point cloud, the 3D body pass and the forward travel of the bar all use the same
+one: 0.86 of the video's longer side (1651 pixels for 1080x1920), which suits a phone's main camera with video
+stabilisation on. Heights, speeds and the reps do not depend on it. A wrong one makes the point cloud too deep or
+too shallow by as much as it is off, and changes forward travel slightly; heights and widths at the lifter stay right.
+
+If you know better, pass `--focal-px`. It is kept in the clip's `camera.json` and used from then on, also by
+`--retrack` and by analyses started from the web page. `--focal-px 0` goes back to the usual one. Ways to find it:
+
+- From the lens: one of `N` mm (35 mm equivalent) is `N / 36` of the longer side, times what stabilisation crops
+  off, often 1.1 to 1.2. A 26 mm lens is about 1390 pixels without the crop. A 0.5x or 2x lens is far from the usual one,
+  so give it.
+- From the room, if it has plenty of straight edges square to each other:
+  `experiments/scale_calibration/calibrate_rooms.py` prints one per clip. On 90 clips from one phone it gave 1650 or
+  1700 each time.
 
 ### Cached tracks
 
@@ -87,7 +125,7 @@ Pass `--retrack` yourself when:
 - the cache was written by an older version that did not record its settings. For such a cache only
   the presence of pose can be checked.
 
-`--device` does not invalidate the cache. `--lift`, `--height-cm`, `--no-classifier`, `--no-video` and
+`--device` does not invalidate the cache. `--lift`, `--height-cm`, `--focal-px`, `--no-classifier`, `--no-video` and
 `--cloud` take effect on a cached run.
 
 ### Which plate tracker runs
@@ -140,6 +178,7 @@ uv run oly-coach batch path/to/session --match snatch --limit 5 --no-video
 | `--match` | none | Only files whose path (relative to the folder) contains this text. Case-insensitive. |
 | `--limit` | none | Stop after this many files (after `--match`, in sorted order). |
 | `--height-cm` | none | As for `analyze`. Applied to every clip. |
+| `--focal-px` | 0.86 of the longer side | As for `analyze`. Applied to every clip that is analysed. |
 | `--device` | `auto` | As for `analyze`. |
 | `--pose-model` | `balanced` | As for `analyze`. |
 | `--no-video` | off | Do not render overlay videos. |
@@ -205,7 +244,7 @@ Each analysed video gets a folder with these files:
 | `overlay.mp4` | The video with skeleton, plate and bar path drawn on it (not with `--no-video`) |
 | `scene.rrd` | The viewer recording (only with `--cloud`); open with `oly-coach view` |
 | `tracks.npz` | Cached pose and bar tracks |
-| `camera.json` | The camera's roll and pitch, read from the uprights in the room, or `null` if there were too few |
+| `camera.json` | The camera's roll and pitch, read from the uprights in the room, or `null` if there were too few; and its focal length, with `focal_px` if you gave one |
 
 `analyze` also prints the report to the console.
 
@@ -214,7 +253,8 @@ Each analysed video gets a folder with these files:
 The header gives the lift, the number of reps found, the scale in millimetres per pixel, and the
 lifter height. The height line reads `Lifter height implied by that scale` when it comes from the plate
 scale, and `Lifter height as given` when you passed `--height-cm`. The `Scale` line says whether the
-metres come from the plate or from that height (see [The scale](#the-scale)).
+metres come from the plate or from that height, read where the lifter lifts or only where they stand, and what the
+others would have been (see [The scale](#the-scale)).
 
 Lines starting with `>` are notes about the whole clip. Read them first:
 
@@ -230,7 +270,7 @@ Lines starting with `>` are notes about the whole clip. Read them first:
 | `Filmed about N° off side-on ...` | The view is 32° to 50° off side-on, judged from the plate's shape and, when both plates are tracked, from how far apart they appear. Forward and backward bar travel is measured, with the margin the note gives. See [Filming](filming.md) |
 | `Camera is about N° off side-on ...` | The view is more than 50° off side-on, or oblique with too little to go on; the note says which. Horizontal bar and foot checks are left out |
 | `The room shows too few uprights ...` | Nothing in the background tells whether the camera was level, so forward and backward travel may be off by several centimetres at the top of a lift |
-| `Bar path across the N reps ...` | Three or more reps: how far their paths differ at the same height and at the catch. See [Metrics](metrics.md#across-the-reps-of-a-clip) |
+| `Bar path across the N reps ...` | Three or more reps (in a clean and jerk, `the N cleans` or `the N jerks`): how far their paths differ at the same height and at the catch. See [Metrics](metrics.md#across-the-reps-of-a-clip) |
 | `Scale check: ...` | The plate scale implies a lifter height outside 1.45-2.05 m. Either the camera is oblique (pass `--height-cm`), or the tracked ring is not a 450 mm plate |
 | `The bar reached the top edge of the frame during a lift ...` | Inside a rep the bar came within three quarters of a plate radius of the top of the picture, so the plates were cut off there. Lockout and catch height are not measured reliably. Move the camera back or lower |
 | `A plate was visible in N% of the frames inside lifts ...` | Between 30% and 70% of in-rep frames had a detected plate. The rest of the path follows the hands |
@@ -288,12 +328,16 @@ findings lists every metric for that rep. [Metrics and findings](metrics.md) exp
     "margin_low_m": 0.025,     // two standard errors after 0.5 m of bar travel ...
     "margin_overhead_m": 0.035 // ... and at the catch, after 1.1 m
   },
-  "consistency": {"reps": 3, "path_spread_m": 0.014, "path_spread_max_m": 0.021, "path_spread_max_height_m": 1.3,
+  "consistency": {"reps": 3, "of": "cleans",   // what was compared: "cleans", "jerks" or "reps"
+                  "path_spread_m": 0.014, "path_spread_max_m": 0.021, "path_spread_max_height_m": 1.3,
                   "catch_spread_m": 0.019},   // {} with fewer than three reps, or when left out
   "stature_m": 1.75,
   "stature_source": "given",   // "given" (--height-cm), "plate" (from the plate scale), or null
-  "scale_source": "height",    // what m_per_px came from: "height" or "plate"
+  "scale_source": "height_at_lift", // what m_per_px came from: "plate", "height" (where the lifter stands), or
+                               // "height_at_lift" (moved to where they lift)
   "plate_m_per_px": 0.0042,    // the plate's own scale when the height's is in use, else null
+  "height_m_per_px": 0.0045,   // the height's scale where the lifter stands, when it was moved, else null
+  "scale_why": "",             // with "height": why it was not moved
   "filter": {"type": "butterworth", "order": 4, "zero_lag": true, "cutoff_hz": 6.0,
              "residual_analysis_cutoff_hz": 3.0}   // see How it works; the last is a diagnostic
 }
@@ -399,8 +443,10 @@ uv run oly-coach batch path/to/session --body3d
   squats, read the knee, hip and ankle 1 to 2° closer (3.9°, 4.2° and 3.6°) but the trunk no better:
   10.9° too upright at the bottom on average, against 11.4°. Its weights also need Meta's approval
   for each user. See `experiments/sam3d_body/README.md`.
-- Limits: the model takes the camera to be level and assumes its focal length, and it has not been
-  checked on lifts with a bar and plates in front of the body. The report says when these angles
+- Limits: the model takes the camera to be level and [its focal length](#the-cameras-focal-length) to be the usual one
+  unless you give it, and it has not been checked on lifts with a bar and plates in front of the body. The focal
+  length matters little: with 1650 instead of 1920 pixels the angles in two lifts moved by 1.1° at most. Saved
+  results are therefore not redone when it changes. The report says when these angles
   are in use and gives the mean left-right difference as a sanity check.
 
 ## Review by a vision model
@@ -495,7 +541,17 @@ Scrub the timeline at the bottom (`time` in seconds or `frame`) and every panel 
 | `bar/height_m`, `bar/vertical_speed_mps` | Time series |
 
 The scene comes from single-camera depth estimation. It shows the lift in space. It is not accurate
-enough to measure from.
+enough to measure from:
+
+- Heights, widths and the bar path at the lifter's distance are to scale, the same scale as the report's. That
+  scale is only as good as what it comes from, so pass `--height-cm`.
+- How far away each thing is, is the depth model's guess. A plate can come out a third too large or too small because
+  the model puts it too far off or too near, most of all in front of a rack full of plates. A dark head in front of a dark
+  background can end up in that background.
+- The body model has a panel of its own and is not placed in the cloud.
+
+Recordings made before the focal length was one for the whole scene are squashed by 17% from top to bottom, and may be
+the wrong size altogether. Run `analyze --cloud` on the clip again to replace one; the tracking is reused.
 
 ## File names
 

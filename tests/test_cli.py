@@ -580,9 +580,9 @@ def test_cloud_option_calls_the_scene_builder(run, tmp_path, monkeypatch, capsys
     shutil.copy(out / "tracks.npz", target / "tracks.npz")
     seen = {}
 
-    def fake_log_scene(src, out_path, res, bar, pose, every, device, spawn, body3d=None, title=""):
+    def fake_log_scene(src, out_path, res, bar, pose, every, device, spawn, body3d=None, title="", camera=None):
         seen.update(src=src, out_path=out_path, lift=res.analysis.lift, n=len(bar), pose=pose, every=every,
-                    device=device, spawn=spawn)
+                    device=device, spawn=spawn, focal=camera.focal)
         out_path.write_bytes(b"rrd")
         return out_path
 
@@ -591,8 +591,18 @@ def test_cloud_option_calls_the_scene_builder(run, tmp_path, monkeypatch, capsys
             "--out", str(target)]
     assert cli.main(argv) == 0
     assert seen == {"src": path, "out_path": target / "scene.rrd", "lift": "back_squat", "n": video.probe(path).n_frames,
-                    "pose": None, "every": 4, "device": "cpu", "spawn": False}
+                    "pose": None, "every": 4, "device": "cpu", "spawn": False, "focal": pytest.approx(0.86 * 400)}
     assert str(target / "scene.rrd") in capsys.readouterr().out
+    # a focal length that is given is used, also by later runs, whether or not the room showed the camera's tilt
+    assert cli.main([*argv, "--focal-px", "300"]) == 0 and seen["focal"] == 300
+    assert cli.main(argv) == 0 and seen["focal"] == 300
+    assert cli.main([*argv, "--focal-px", "0"]) == 0 and seen["focal"] == pytest.approx(0.86 * 400)
+
+
+def test_focal_length_in_millimetres_is_an_error(squat_clip, tmp_path, capsys):
+    assert cli.main(["analyze", str(squat_clip[0]), "--focal-px", "26", "--out", str(tmp_path / "out")]) == 2
+    assert "not in millimetres" in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 # ------------------------------------------------ cached tracks and the settings they were made with

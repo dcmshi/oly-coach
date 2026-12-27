@@ -61,12 +61,12 @@ angles, are in [docs/filming.md](docs/filming.md).
 |---|---|
 | Body | RTMPose (Halpe-26, body + feet) via `rtmlib`, ONNX Runtime |
 | Barbell | plate candidates per frame, from a learned plate detector when a model file is found, otherwise from ellipse fitting on image edges near the hands; linked across frames with Viterbi, one track per plate; fused with the hands, which carry the track where no plate is seen |
-| Scale | the plate's semi-major axis is 225 mm at any camera angle |
+| Scale | the plate's semi-major axis is 225 mm at any camera angle; with `--height-cm`, the lifter's height at the distance they lift at |
 | View angle | from the plate's shape and, when both plates are tracked, from how far apart they appear |
 | Segmentation | reps and events (lift-off, peak speed, peak height, catch, recovery; jerk dip and drive; squat bottom) from bar height and speed, checked against the pose (knee bend for squats, hand position for pulls and jerks) |
 | Lift type | `--lift`, else the file name, else an experimental learned classifier on the pose (only if you have trained one), else rules: where the bar starts, whether it ends overhead, whether it pauses at the shoulders, elbow position for front vs back squat, knees after the drive for push press vs jerk |
 | Feedback | rules on computed kinematics, compared with published elite values where they exist |
-| 3D | Depth Anything 3 (Apache-2.0 ONNX) per frame; one focal length per clip, background-aligned scale, absolute scale from the plate; viewed in Rerun |
+| 3D | Depth Anything 3 (Apache-2.0 ONNX) per frame; one focal length for everything, background-aligned scale, absolute scale from the lifter; viewed in Rerun |
 
 **Plate detector.** No trained model is shipped or published, so out of the box the bar tracker uses
 classical ellipse fitting, which needs no model. If you train a plate detector on your own footage

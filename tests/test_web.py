@@ -196,6 +196,25 @@ def test_clip_has_the_report_and_no_nan(get):
     assert d["review"] is None and d["reps"][0]["findings"]
 
 
+def test_the_page_is_told_which_scale_was_used(tmp_path):
+    def moved(d):
+        d |= {"m_per_px": 0.0044, "scale_source": "height_at_lift", "plate_m_per_px": 0.004, "height_m_per_px": 0.0042, "scale_why": ""}
+
+    def not_moved(d):
+        d |= {"scale_source": "height", "plate_m_per_px": 0.004, "height_m_per_px": None, "scale_why": "the camera was too low"}
+
+    def older(d):
+        for k in ("scale_source", "plate_m_per_px", "height_m_per_px", "scale_why"):
+            del d[k]
+
+    for name, change in (("a", moved), ("b", not_moved), ("c", older)):
+        write_run(tmp_path / name, synth.squats(1), change=change)
+    a, b, c = (Library(tmp_path).clip(name)["scale"] for name in "abc")
+    assert (a["from"], a["mm_per_px"], a["standing_mm_per_px"], a["plate_mm_per_px"]) == ("height_at_lift", pytest.approx(4.4), pytest.approx(4.2), pytest.approx(4.0))
+    assert (b["from"], b["standing_mm_per_px"], b["why"]) == ("height", None, "the camera was too low")
+    assert (c["from"], c["plate_mm_per_px"], c["standing_mm_per_px"], c["why"]) == ("plate", None, None, "")
+
+
 def test_a_single_run_can_be_the_root(runs, serving):
     get = serving(runs[0] / SQUAT)
     _, d = get.json("/api/overview")
@@ -305,7 +324,9 @@ def test_notes_about_the_camera_are_told_apart(in_node):
     assert len(notes) == 3
     near, spread, far = in_node("given.map(labels.note)", notes)
     assert re.fullmatch(r"Filmed \d+° off side-on: bar path ±(\d to )?\d cm", near["title"]) and near["calm"]
-    assert spread["level"] == 3  # shown with the reps, from the numbers
+    assert spread["level"] == 3 and spread["title"] == "Spread between the reps"  # shown with the reps, from the numbers
+    (part,) = in_node("given.map(labels.note)", [notes[1].replace("3 reps", "3 cleans")])
+    assert part["title"] == "Spread between the cleans"
     assert re.fullmatch(r"Filmed \d+° off side-on: bar path left out", far["title"]) and far["calm"]
 
 

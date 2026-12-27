@@ -155,6 +155,15 @@ def test_run_calls_the_worker_and_returns_its_joints(body3d_worker, squat, tmp_p
     assert (tmp_path / "body3d.npz").exists() and not (tmp_path / "body3d.boxes.npz").exists()
 
 
+def test_run_tells_the_worker_the_focal_length(body3d_worker, squat, tmp_path):
+    body3d_worker()
+    out = tmp_path / "body3d.npz"
+    for given, used in ((1651.2, 1651.2), (0.0, 1920.0)):  # 0: the worker's own
+        body3d.run("clip.mp4", squat[1], np.arange(30, 60), out, say=lambda _: None, focal=given)
+        with np.load(out) as z:
+            assert float(z["focal_px"]) == used
+
+
 def test_run_without_an_environment_says_how_to_get_one(squat, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(body3d.PYTHON_ENV, raising=False)

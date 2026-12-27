@@ -153,6 +153,20 @@ and the extra reps by lift type, and one line per clip that is off. The number o
 is taken as the reps marked real plus the ones marked missed, so the file keeps its value after
 the analysis changes. Rerun it after any change to tracking or segmentation.
 
+## Two runs of the same clips
+
+`compare_runs.py` compares two folders of runs of the same clips, such as one made with each of two
+plate detectors, or before and after a change to the tracker:
+
+```
+uv run python testbed/compare_runs.py runs/before runs/after
+```
+
+It prints the clips whose lift type, rep count or scale source differ, how far events and peak
+speeds moved in the reps both runs found, the findings only one side has, and the reps that changed
+most. It does not say which side is right: look those reps up on the keyframe sheets. `--json`
+writes every rep's changes to a file.
+
 ## Choosing the review model
 
 `--review` asks a vision model to check a keyframe sheet. To choose the model you need sheets whose
@@ -205,8 +219,8 @@ shaft line was found, over all frames and over those with no plate detected.
 
 ## The metric scale against gravity and the lifter's height
 
-Distances and speeds come from the plate's size in the image. `check_scale.py` tests that scale
-against two things it does not depend on:
+Distances and speeds come from the plate's size in the image, or from the lifter's height
+([The scale](../docs/usage.md#the-scale)). `check_scale.py` tests the scale of a run against things it was not made from:
 
 ```
 uv run python testbed/check_scale.py runs/session --height-cm 175
@@ -226,3 +240,49 @@ uv run python testbed/check_scale.py runs/session --height-cm 175
   is the check to trust most. The reach factors are rough, good to about 3%.
 
 `--clips` adds one line per clip. Rerun it after any change to how the bar's scale is set.
+
+### Against a tape measure
+
+The reach factors are a guess about the lifter's arms. A tape measure is not. Measure once how high **you** hold the
+bar, and pass it:
+
+```
+uv run python testbed/check_scale.py runs/session --height-cm 175 --snatch-lockout-cm 196.5 --jerk-lockout-cm 211
+```
+
+**What to measure:** the height of the bar's centre above the floor while you stand still at lockout, in centimetres.
+It takes someone to hold the tape, and a minute:
+
+1. Your usual lifting shoes, on the platform where you lift. An empty bar or light plates will do.
+2. **Snatch:** your snatch grip, bar overhead, standing all the way up: knees and elbows locked, feet together as after
+   a recovery. Stand still for a few seconds.
+3. The other person stands the tape upright beside **one end of the bar** and reads the height of **the centre of the
+   round end face of the sleeve**. Not the top of the bar and not the grip: the end is on the line the plates turn about,
+   which is what the video follows. (Measured to the underside of the shaft instead, add half its thickness, 1.4 cm.)
+4. Read **the other end** too and take the mean. The bar is rarely quite level, and the video follows its middle.
+5. **From the surface the plates lie on.** If you stand on wood and the plates on rubber of another height, measure from
+   the rubber: in the video the bar's height counts from where the plates rested.
+6. **Jerk:** the same with your jerk grip and the feet brought back together, not in the split.
+7. Do each twice. They should agree within 1 cm, which is 0.6% of scale.
+
+On your own: lock out an empty bar with one end right beside a rack upright or a wall with a strip of tape on it, mark
+the height of the end's centre, put the bar down and measure the mark.
+
+**What is compared:** in the video, the bar's centre held still at lockout minus its centre lying on the floor before
+the lift, in pixels, times the scale, plus 22.5 cm. The last part is how high the centre of a bar is that lies on
+450 mm plates, so this only holds for lifts that start on full-size plates (snatch, clean and jerk). It is worked out
+with each scale the run knows: `plate`, `height` (read where you stand) and `height_at_lift` (moved to where you lift).
+
+- **ratio** is the height in the video over the tape's, **error** the difference in cm. The 22.5 cm are known and not measured, so
+  the ratio flatters the scale. **scale off by** is the error over the travel alone: how far off speeds and distances are.
+- Lockout is read as the highest 0.3 s in which the bar stays within 2 cm, from the end of the rep to 2 s after it. The rep's
+  own last event is where the bar first stops, which is often before the lifter is at full height: on the clips tried
+  the bar was a median of 2.6 cm higher shortly after.
+- That is only taken while the feet are within 3% of the distance the lifts are done at. A step towards the
+  camera with the bar overhead lifts it in the picture, by several centimetres. A rep that has no such hold is left out, and the
+  count says how many were used.
+- Failed attempts do not count. The reach check still reads the rep's last event, so part of what it says is missing is
+  the lifter not being all the way up yet.
+
+If `height_at_lift` is off by the same percentage in both lifts, the scale is off. If the two disagree, look at
+the clips (one line for each) before believing either.

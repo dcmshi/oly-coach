@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from . import barpath, segment
+from . import scale as scales
 from .kinematics import (
     PLATE_DIAMETER_M,
     BarKinematics,
@@ -53,6 +54,8 @@ class Result:
     stature_m: float | None
     stature_given: bool = False  # True: stature_m is the height the user passed, not the plate-scale estimate
     plate_m_per_px: float | None = None  # the plate's own scale, when the scale in use came from the lifter's height
+    height_m_per_px: float | None = None  # the height's scale where they stand, when the one in use was moved to where they lift
+    scale_why: str = ""  # why the height's scale was not moved to where they lift; empty if it was, or was not in use
 
 
 HORIZONTAL = {"bar_away_off_floor", "bar_loop_forward", "caught_forward", "small_loop", "bar_path_drift",
@@ -91,7 +94,10 @@ def analyse(
     # With the lifter's height known and the bar track brought to their depth, the scale is set by
     # their standing height in the image: a body is some 400 px tall where a plate's radius is a
     # few dozen. A track that still follows one plate at its own depth keeps that plate's scale.
-    from_height = None
+    # Once the lifts are found (`paths`) it is moved to where they are done, which is not quite where the
+    # lifter stands and waits. The lifts themselves are found with the scale as it is here.
+    from_height = at_the_lift = None
+    why_not = ""
     if pose is not None and height_m and bar.at_lifter:
         from .trackers.barbell import stature_px as _stature_px
 
@@ -161,10 +167,15 @@ def analyse(
 
     def paths(found: list[segment.Rep]) -> list[BarKinematics]:
         """Each rep's kinematics, its forward path corrected for the lifter shifting sideways in it."""
-        nonlocal level
+        nonlocal level, k, body_scale, at_the_lift, why_not
         inside = np.zeros(len(bar), dtype=bool)
         for r in found:
             inside[r.start: r.end + 1] = True
+        if from_height and height_m and pose is not None:
+            px, why_not = scales.stature_at_the_lift(pose, inside, camera, height_m / from_height)
+            if px:
+                at_the_lift = body_scale = out.m_per_px = height_m / px
+                k = bar_kinematics(bar, fps, facing=facing, m_per_px=at_the_lift, camera=camera)
         level = barpath.horizontal(k, bar, pose, inside)
         return [level.rep(r.events) for r in found]
 
@@ -178,7 +189,7 @@ def analyse(
         ks = paths(reps)
         out.reps = [_finish(i, r, _jerk(r.events, kr, stature)) for i, (r, kr) in enumerate(zip(reps, ks))]
     elif lift == "push_press":  # the dip and drive of a jerk, so the same rep finder; what follows them differs
-        reps = _with_a_plate(segment.jerk_reps(k, pose), bar, pose, notes)
+        reps = _with_a_plate(segment.jerk_reps(k, pose, press=True), bar, pose, notes)
         ks = paths(reps)
         out.reps = [_finish(i, r, _push_press(r.events, kr, stature)) for i, (r, kr) in enumerate(zip(reps, ks))]
     else:
@@ -236,7 +247,7 @@ def analyse(
         notes.insert(angle_note, _angle_note(level, solid is not None))
     if out.consistency:
         notes.append(_consistency_note(out.consistency))
-    return Result(out, k, angles, stature, given, plate_scale if from_height else None)
+    return Result(out, k, angles, stature, given, plate_scale if from_height else None, from_height if at_the_lift else None, why_not)
 
 
 OVERHEAD_END = {"snatch": "recovery_end", "clean_and_jerk": "jerk_end", "jerk": "jerk_end", "push_press": "jerk_end"}
@@ -251,7 +262,8 @@ def _missed_lockouts(out: LiftAnalysis, k: BarKinematics, pose: PoseTrack) -> No
     often reads bent in the image when it points towards the camera, which is why both must. The
     bar must also have stopped short of where the other reps held it, so that a pose error alone
     does not fail a rep; with fewer than three reps there is nothing to compare with, and no
-    attempt is failed.
+    attempt is failed. Short is short in the picture and, for lifts from the floor, above where the bar
+    lay as well: a lifter who stands a step farther from the camera holds a good lift lower in the picture.
     """
     name = OVERHEAD_END.get(out.lift)
     if name is None:
@@ -261,6 +273,9 @@ def _missed_lockouts(out: LiftAnalysis, k: BarKinematics, pose: PoseTrack) -> No
         return
     elbows = [angle_deg(pose.point(f"{s}_shoulder"), pose.point(f"{s}_elbow"), pose.point(f"{s}_wrist")) for s in "lr"]
     tops = np.array([k.y[r.events[name]] for r in reps])
+    heights = [tops]
+    if all("liftoff" in r.events for r in reps):
+        heights.append(tops - np.array([k.y[r.events["liftoff"]] for r in reps]))
     for i, r in enumerate(reps):
         t = r.events[name]
         near = slice(max(0, t - 3), t + 4)
@@ -269,7 +284,7 @@ def _missed_lockouts(out: LiftAnalysis, k: BarKinematics, pose: PoseTrack) -> No
             straightest = np.nanmax([np.nanmedian(e[near]) for e in elbows])
         if not np.isfinite(straightest) or straightest >= LOCKED_ELBOW_DEG:
             continue
-        short = float(np.median(np.delete(tops, i)) - tops[i])
+        short = min(float(np.median(np.delete(h, i)) - h[i]) for h in heights)
         if short < SHORT_OF_THE_SET_M:
             continue
         r.failed = True
@@ -340,10 +355,10 @@ def _how_horizontal(h: barpath.Horizontal) -> dict:
             "margin_low_m": round(h.margin(0.5), 3), "margin_overhead_m": round(h.margin(1.1, landed=True), 3)}
 
 
-def _consistency_note(c: dict[str, float]) -> str:
+def _consistency_note(c: dict) -> str:
     where = (f"; widest at {100 * c['path_spread_max_height_m']:.0f} cm, {100 * c['path_spread_max_m']:.0f} cm)" if "path_spread_max_m" in c else ")")
     same = f"{100 * c['path_spread_m']:.1f} cm at the same height" if "path_spread_m" in c else "not comparable"
-    return (f"Bar path across the {c['reps']:.0f} reps: spread {same} (standard deviation{where}, and "
+    return (f"Bar path across the {c['reps']:.0f} {c['of']}: spread {same} (standard deviation{where}, and "
             f"{100 * c['catch_spread_m']:.1f} cm where the bar was caught or turned. No verified norm; about 1 cm of it is the measurement.")
 
 
@@ -625,7 +640,8 @@ def _jerk(ev: dict, k: BarKinematics, stature: float | None):
     ds, db, pv, ph, catch = (ev[n] for n in
                              ("jerk_dip_start", "jerk_dip_bottom", "jerk_peak_velocity", "jerk_peak_height", "jerk_catch"))
     dip = float(k.y[ds] - k.y[db])
-    i_fast = ds + int(np.argmin(k.vy[ds: db + 1]))
+    last = segment._descent_start(k.vy, db, ds)  # a dip that was paused is reversed from the bar's last sinking
+    i_fast = last + int(np.argmin(k.vy[last: db + 1]))
     m = {
         "jerk_dip_depth_m": dip,
         "jerk_dip_time_s": float(k.t[db] - k.t[ds]),

@@ -118,8 +118,11 @@ def run(
     out: Path,
     device: str = "auto",
     say: Callable[[str], None] = print,
+    focal: float = 0.0,
 ) -> Body3D:
-    """Run the worker on `frames` of `video` and return its joints. The result is left in `out`."""
+    """Run the worker on `frames` of `video` and return its joints. The result is left in `out`. `focal` is the
+    camera's focal length in pixels (0: the worker's own guess). It sets how far away the joints are; the
+    angles hardly depend on it (1.1 degrees at most between 1650 and 1920 pixels, on two lifts)."""
     python, worker = find_python(), find_worker()
     if python is None or worker is None:
         raise Body3DError("the 3D body environment is not installed (see tools/body3d/README.md), "
@@ -131,6 +134,8 @@ def run(
     np.savez(request, frames=kept, boxes=boxes)
     cmd = [str(python), str(worker), "--video", str(video), "--boxes", str(request), "--out", str(out),
            "--device", {"directml": "gpu", "cuda": "gpu"}.get(device, device)]
+    if focal:
+        cmd += ["--focal-px", f"{focal:g}"]
     try:
         code, why = worker_program.run(cmd, "body3d", say)
     except worker_program.WorkerError as e:

@@ -15,7 +15,11 @@ Thresholds are quoted from the code. They have not been validated against coach 
 - Joint angles are 2D angles from the camera-side limbs. 180° is straight. Leans are from vertical,
   positive forward.
 - Body measurements in metres use the body scale: the plate scale, or the lifter's height divided by
-  their standing height in pixels when `--height-cm` is given.
+  their standing height in pixels when `--height-cm` is given. When the bar was followed at the lifter's distance, the bar is
+  measured with that scale too, and it is the scale where the lifts are done
+  (see [The scale](usage.md#the-scale)).
+- No threshold was adjusted for this. In a snatch the scale moves by up to 7% with it, so a value that was just inside a
+  limit given in metres or m/s can be just outside, and the other way round.
 - Severities in the tables are for the snatch unless a row says otherwise. See [Sources](#sources) for
   how a clean is treated.
 
@@ -127,6 +131,7 @@ With three or more completed reps of one kind, a note says how alike their paths
 | key | unit | what it measures |
 |---|---|---|
 | `reps` | | Reps compared |
+| `of` | | What was compared: `cleans` or `jerks` in a clip of cleans and jerks, where it is only one of the two (the cleans if there are three), else `reps` |
 | `path_spread_m` | m | Standard deviation between reps of the forward position at matched heights (every 5 cm, from the start to the top of the pull or drive, or down to the bottom of the squat), as a root mean square over the heights |
 | `path_spread_max_m`, `path_spread_max_height_m` | m | The largest of them and the height it is at |
 | `catch_spread_m` | m | The same for the position at the catch, or at the bottom of a squat |
@@ -220,8 +225,8 @@ whether a dip and drive is a jerk at all.
 | key | unit | what it measures |
 |---|---|---|
 | `jerk_dip_depth_m` | m | Bar height at the start of the dip minus bar height at the bottom of the dip |
-| `jerk_dip_time_s` | s | Start of the dip to bottom of the dip |
-| `jerk_braking_time_s` | s | From the fastest downward bar speed in the dip to the bottom of the dip |
+| `jerk_dip_time_s` | s | Start of the dip to bottom of the dip, the pause of a pause jerk included |
+| `jerk_braking_time_s` | s | From the fastest downward bar speed in the dip to the bottom of the dip. After a pause in the dip, from the fastest since the pause |
 | `jerk_dip_forward_m` | m | Furthest forward the bar goes between the start of the dip and peak drive speed, relative to the start of the dip |
 | `jerk_peak_velocity_mps` | m/s | Vertical bar speed at peak drive speed |
 | `jerk_drive_height_m` | m | Bar height at the top of the drive, above the start of the dip |
@@ -268,7 +273,9 @@ An attempt is marked `failed` when both of these hold at the frame the lift shou
 
 - neither elbow reads 160° or more in the image (median over seven frames). One arm often reads bent
   when it points towards the camera, so one bent arm is not enough;
-- the bar is at least 8 cm below the median height the clip's other reps were held at.
+- the bar is at least 8 cm below the median height the clip's other reps were held at. For lifts from the floor this
+  has to be so above where the bar lay before the lift as well as in the picture: a lifter who stands a step farther from the
+  camera holds a good lift lower in the picture.
 
 | key | unit | meaning |
 |---|---|---|

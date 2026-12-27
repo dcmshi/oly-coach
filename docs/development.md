@@ -20,6 +20,7 @@ src/oly_coach/
   types.py             BarTrack, PoseTrack, Finding, RepAnalysis, LiftAnalysis, keypoint names, LIFTS
   signal.py            gap filling, despiking, Butterworth low-pass, angles
   kinematics.py        metric scale from the plate, bar kinematics, joint angles
+  scale.py             the scale from the lifter's height, at the distance they lift at
   segment.py           reps, events, lift classification
   liftclass.py         experimental pose-based lift classifier (features, model loading)
   analysis.py          per-rep metrics and findings

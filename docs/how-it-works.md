@@ -34,6 +34,7 @@ flowchart TD
 | Plate candidates, linking, fusion | `trackers/barbell.py` |
 | Learned plate detector | `trackers/plates.py` |
 | Scale, bar kinematics, joint angles | `kinematics.py` |
+| The scale where the lift is, from the lifter's height | `scale.py` |
 | The camera's tilt | `camera.py` |
 | Forward and backward bar travel from an oblique camera | `barpath.py` |
 | Gap filling, despiking, smoothing | `signal.py` |
@@ -251,6 +252,35 @@ there are none). Where those aspect values come from depends on the track:
   tracks, converted to metres with the plate radius, gives θ, and the view aspect is the smaller of
   `cos θ` and the shape-based value. The separation is a sturdier measure than the shape of one plate.
 
+### The scale where the lift is
+
+`scale.stature_at_the_lift`
+
+With `--height-cm` and a bar track at the lifter's distance (`BarTrack.at_lifter`), the scale is the height over the
+standing height in pixels (`stature_px`: ankle to top of the head, 90th percentile over the clip, over 0.96). That is the
+scale at the distance where the lifter stands upright. If they lift at another distance it is off by the ratio of the two.
+
+For a level camera at height `c`, a point on the floor at distance `d` is `f c / d` below the middle of the picture, and
+someone of height `H` standing there is `f H / d` tall. Their ratio does not contain `d`, or the focal length. So:
+
+1. In every frame, ankle-to-head height over how far the ankles are below the middle. Its 90th percentile is the lifter
+   upright, wherever that was. Frames with the feet more than 12% nearer or farther than usual do not count.
+2. That, times the median of how far the ankles are below the middle in the frames inside lifts, over 0.96, is how
+   tall the lifter would look standing where they lift. The height over this is the scale.
+
+The ankles are seen all through a lift, when the lifter is bent over or under the bar and their height cannot be read.
+It is one scale for the clip, not one per rep or frame. The bar and the body measurements use it.
+
+It is not done, and the scale stays that of the standing height, when the camera's tilt is not known or more than
+5° in pitch or roll, when the ankles are less than a quarter of the lifter's height below the middle of the picture
+(a camera so low that a few pixels count for more than a step), when both ankles are seen in fewer than ten frames of the
+lifts, or when it would change the scale by more than 15%.
+
+Assuming level what is tilted by 3°, as the clips tried were at most, changes the result by about 1% at most. Lift
+type, reps and their events are found before this, on the bar's path as it would be if the lifter stood 1.70 m tall
+([reps and events](#6-rep-segmentation-and-events)), so they do not depend on it. The tests are in
+`tests/test_scale.py`; `experiments/scale_calibration` compares it with other ways and has its limits.
+
 ## 4. Smoothing and kinematics
 
 `kinematics.bar_kinematics`, `signal.py`
@@ -301,7 +331,7 @@ x / f = (X0 ± s cos a) / (Z0 ± s sin a)      so      s = Z0 (x - x0) / (± f c
 The first term is foreshortening. The second is perspective: going forward also brings the bar nearer the lens
 or takes it farther off, worth up to a tenth of `s` for a lifter a quarter of the way out from the middle of the
 picture. `Z0 / f` is the scale in metres per pixel at the lifter's depth, so the focal length itself only enters
-the second term.
+the second term. It is taken to be 0.86 of the picture's longer side unless `--focal-px` gives it (`camera.FOCAL`).
 
 The middle of the bar comes from the two plates, each brought to the scale of the middle by its depth
 ([above](#two-plates-and-fusion-with-the-hands)). Three things look like forward travel, or could:
@@ -400,6 +430,13 @@ Two things are not reported because they did not pass:
 
 Everything here works on bar height and vertical speed. The bar counts as still below 0.08 m/s.
 
+The distances below are what a body does: how deep a dip is, how far a pull goes. So with pose, reps and events are
+looked for on the bar's path as it would be if the lifter stood 1.70 m tall (`on_body_scale`), whatever scale the
+measurements use. The plates are a poor ruler for this. With iron plates of 25 cm, read as 45 cm ones, a jerk's dip
+came out deeper than the deepest that is allowed and a pull faster than any pull, and the reps were lost. It also means that
+which reps are found, and where their events are, does not depend on `--height-cm`. What is measured at the
+events is measured in the clip's own scale. Without pose the clip's scale is used here too.
+
 ### Squats: `squat_reps`
 
 A bottom is a minimum of bar height with at least 0.25 m prominence, at least 0.6 s from the next one.
@@ -438,9 +475,9 @@ A rep is found wherever the bar rises at least 0.6 m above the floor:
 |---|---|
 | `liftoff` | last frame the bar was near the floor and still |
 | `peak_velocity` | maximum upward bar speed in the pull |
-| `peak_height` | first frame after that where the bar stops rising |
+| `peak_height` | first frame after that where the bar stops rising. A bar that is caught without dropping at all may never quite stop: then where it was slowest, below 0.08 m/s, before going on up with the lifter (`_rise_end`) |
 | `catch` | the lowest point after the peak, before the bar climbs 8 cm back above it (`_trough`). Waiting for a real rebound keeps tracker jitter at the top of the pull from being taken for the catch. If the drop is under 1 cm, the catch is the peak |
-| `recovery_end` | the bar comes to rest above the catch and does not climb another 8 cm within the next second (a pause in the squat is passed over; a dip first means a jerk is starting, which is not) |
+| `recovery_end` | the bar comes to rest above the catch and does not climb another 8 cm within the next second (a pause in the squat is passed over, and with pose any stop with both knees under 125°; a dip first means a jerk is starting, which is not). If the bar goes into that dip without coming to rest, the top it dips from. Overhead, in a snatch, [where the bar is held highest](#the-end-of-a-lift-overhead) |
 
 Reps with a pull shorter than 0.25 s or a rise below 0.6 m are discarded. The attempt ends when the bar
 is back at the floor or the video ends.
@@ -451,11 +488,21 @@ is back at the floor or the video ends.
 above the height the bar started at (the rack height). The jerk catch is found like the catch of a
 pull, with a 5 cm rebound.
 
+The dip starts where the descent to its lowest point began (`_dip_start`). A pause jerk holds the dip low, and the bar
+sinks a few centimetres more just before the drive. So a stop on the way counts as part of the dip when the bar had
+come down to it, within the three seconds before, by more than it still had to go. A bar that settles onto the shoulders after a
+clean has most of the dip still ahead of it, and one that comes up to the stop from below was a rehearsed dip.
+
 If the bar is still coming down fast when the 0.6 s look-ahead for the catch runs out, nothing was
 caught: the bar is being brought back to the shoulders, as in a set of push presses. The rep then
 ends at the top.
 
-In a clean & jerk it is applied once, from the end of the clean's recovery. Any further jerk done
+In a clean & jerk it is applied from the end of the clean's recovery (`_jerk_after`). Standing up out of a deep catch,
+a snatch's included, is a dip and a rise as well, so with pose the hands decide: the camera-side wrist has to be below the
+top of the head when the dip starts and above the nose at the end (medians over five frames). A candidate they
+contradict is passed over, and the search goes on from there. One they confirm may have a dip of up to 60 cm, because a
+plate much nearer the lens than the lifter moves up to half as far again in the picture as the bar does. In some 150 jerks and
+push presses, filmed from all sides, the wrists were never within 0.14 trunk lengths of these limits. Any further jerk done
 before the bar goes back to the floor (lowered to the shoulders and driven up again) is then looked
 for with `jerk_reps` (`further_jerks`) and reported as a rep of its own with jerk events only.
 
@@ -474,10 +521,33 @@ is found. Each candidate has to pass `_looks_like_jerk`:
 After a jerk, the scan resumes once the bar is back within 8 cm of the height it started from.
 
 A push press is the same dip and drive, so its reps are found by `jerk_reps` too, with the same event
-names. It has no drop, so its `jerk_catch` is normally the `jerk_peak_height` frame.
+names. It is not caught, so `jerk_peak_height`, `jerk_catch` and `jerk_end` are all the lockout (`_lockout`): the first
+frame within 2 cm of the highest the bar gets before it is brought down, in which it is not rising. The bar may slow or stop on
+the way there. That is where the press was hard, not its top.
 
 Events: `jerk_dip_start`, `jerk_dip_bottom`, `jerk_peak_velocity`, `jerk_peak_height`, `jerk_catch`,
 `jerk_end`.
+
+### The end of a lift overhead
+
+`_held_highest`, `_from_one_spot`
+
+`jerk_end`, and `recovery_end` in a snatch, are first placed like the recovery of a clean: where the bar comes to rest and
+is not about to climb another 8 cm. In a split jerk that is often on legs still split, 2 to 5 cm short of full height. So the
+highest 0.3 s in which the bar stays within 2 cm is looked for in the two seconds after it, and the event is the
+first frame there within 1 cm of that. If nothing is more than 1 cm higher, it stays where it was.
+
+A lifter who then walks towards the camera also raises the bar in the picture, by about 3 cm for every 3% they come
+nearer. That is taken out with the feet: below the horizon the ankles are as far as they are near, whatever the rest of the body
+does. A rise has to be there both in the picture and with this taken out. It needs the camera's tilt, for the horizon; where that
+is not known, only the picture counts. In a snatch the search also ends at the first step.
+The lifter stands straight by then (in 70 snatches by one lifter the knees were at a median of 176°), and a foot moved within
+two seconds in every one of them, to draw the feet together or to walk. What the bar gains from the first is about a centimetre
+and cannot be told from the second. So the bar may still be 1 to 3 cm higher in the picture after `recovery_end`.
+
+Against marks made by people on 48 clean and jerks (8 sets, each filmed from the front and from the side at 30 frames a second),
+the median distance to the mark is 1 frame for the start of the dip, 3 for the catch and 12 for the end. The end was 28 frames
+off before this and is still a median of 8 early.
 
 ## 7. Lift classification
 
@@ -551,7 +621,9 @@ No model is shipped or published, and no accuracy has been reported for it. See
 `analysis.analyse`
 
 1. Facing direction, bar kinematics, joint angles.
-2. Body scale: the plate scale, or `height / standing height in pixels` when `--height-cm` is given.
+2. Body scale: the plate scale, or `height / standing height in pixels` when `--height-cm` is given. The same for the bar if
+   its track is at the lifter's distance. Once the reps are known both are moved to
+   [where the lift is](#the-scale-where-the-lift-is).
 3. Lift type, if not given.
 4. Reps for that lift type, then per-rep metrics and findings (`_pull`, `_pull_body`, `_jerk`,
    `_push_press`, `_squat`).
@@ -573,7 +645,7 @@ Each finding carries a code, a severity, a message, the measured value, the thre
 
 | output | module | notes |
 |---|---|---|
-| `report.md`, `analysis.json` | `report.py` | The JSON is the `LiftAnalysis` dataclass plus `stature_m` and `stature_source` |
+| `report.md`, `analysis.json` | `report.py` | The JSON is the `LiftAnalysis` dataclass plus the lifter's height and where the scale came from |
 | `bar_path.png` | `viz/plots.py` | Matplotlib figure |
 | `keyframes.jpg` | `viz/keyframes.py` | Frames at each rep's events, plus the bar height trace with the reps boxed |
 | `overlay.mp4` | `viz/overlay.py` | Frames are piped to the ffmpeg binary bundled with `imageio-ffmpeg` (H.264) |
@@ -585,21 +657,60 @@ Each finding carries a code, a severity, a message, the measured value, the thre
 
 There is one static camera, so there is no parallax to reconstruct from. The geometry comes from
 per-frame monocular depth (Depth Anything 3, ONNX, run at 518 pixels on the long side), made consistent
-as follows:
+as follows (`Z` is the depth at a pixel `(u, v)`, `(cx, cy)` the middle of the picture and `f` the focal length;
+the pixel's point is `((u - cx) Z / f, (v - cy) Z / f, Z)`):
 
 1. Depth is estimated for every Nth frame (`--cloud-every`).
-2. One focal length is used for the whole clip: the median of the model's per-frame estimates.
+2. One focal length `f` is used, the same up and down as across. It is the one in `camera.py` that the bar path uses
+   ([Forward and backward travel](#5-forward-and-backward-travel)), or the one given with `--focal-px`. The depth map is not quite in the
+   video's proportions (its sides are multiples of 14 pixels), which is allowed for.
 3. Each frame's depth is rescaled so that its static background agrees with the first frame. The static
    background is everything outside a generous box around the lifter and the plate.
-4. Absolute scale comes from the plate. A disc of 225 mm radius that appears `r` pixels wide is at
-   distance `focal × 0.225 / r`. The ratio of that distance to the estimated depth at the plate, taken
-   as a median over frames with a detected plate, scales the whole scene.
-5. The background point cloud is the per-pixel median over time of the frames where that pixel is not
+4. Absolute scale comes from the lifter. Where the report's scale is `m` metres per pixel, things are `f m` away.
+   With `--height-cm`, `m` is the lifter's height over their standing height in pixels; without it, the plates' scale. The ratio of
+   that distance to the estimated depth of the trunk (shoulders, neck, hips), as a median over the frames in which
+   they stand upright, scales the whole scene. With `--no-pose` the depth is read at the plate that was followed.
+5. The model puts the lifter some 5 to 10% nearer or farther from one frame to the next, which made them grow and
+   shrink. Each frame's lifter and barbell are moved along the line of sight so that the trunk is at its median
+   distance over one second. Frames more than 25% off are left alone: there it is somebody walking past.
+6. The background point cloud is the per-pixel median over time of the frames where that pixel is not
    covered by the lifter. It is logged once. Low-confidence pixels and depth edges are left out.
-6. Per frame, only points inside the lifter's box that stand at least 8 cm in front of the background
+7. Per frame, only points inside the lifter's box that stand at least 8 cm in front of the background
    are logged, capped at 12,000 points.
-7. The skeleton is lifted to 3D by reading the depth map at each keypoint.
-8. The bar path is placed at one fixed distance for the whole clip, from the typical plate radius. The
-   per-frame radius is too noisy to resolve small changes in distance.
+8. The skeleton is lifted to 3D by reading the depth map at each keypoint.
+9. The bar path is placed at the lifter's distance, one for the whole clip. What the pictures say about small changes
+   in it is too noisy to use.
+
+**Why not the depth model's own focal length.** It gives two, one across and one up and down. For an upright phone
+video the second is 1.20 to 1.21 times the first, in each of the seven sessions looked at (clips at 1080x1920); for the same frames
+turned on their side the two agree to about 2%. Pixels are square, so the difference is the model's, and it squashed the cloud by
+17%. The one across is not to be relied on either: cropping a frame to a square, which leaves the lens as it was,
+takes it from about 1620 to 1300 pixels.
+
+**Why not the plate or the bar.** The scale used to be read at the bar's position. Since both plates place the bar, that is
+the middle of it, where overhead the depth map shows the wall behind.
+
+**Can the focal length be found from the footage?** Tried on clips from one phone:
+
+| from | result | |
+|---|---|---|
+| Lines in the room, taken to be square to each other | 1650 or 1700 px in each of 90 clips | Repeatable, but needs such a room. Not run by default; see `experiments/scale_calibration` |
+| The two plates' sizes and the bar's length | 1520 px over 89 clips, the middle 80% of them 1310 to 1670 | Too sensitive to a few pixels of the far plate |
+| The depth model, across | 1590 to 1690 px in 15 clips | Depends on how the picture is cropped |
+| The video file | nothing | The phone wrote its model and no lens data |
+| The lifter's height or one plate | nothing | A wider lens nearer by gives the same size |
+
+What it does, on two clips (lifter's height given; median over frames; the same depth maps):
+
+| | should be | snatch, before | now | back squat, before | now |
+|---|---|---|---|---|---|
+| Focal length across, up and down (px) | alike | 1595, 1928 | 1651, 1651 | 1662, 2000 | 1651, 1651 |
+| Lifter's height over their real height | 1 | 0.65 | 0.99 | 1.07 | 0.98 |
+| Height of a plate over its width, two plates | 1 | 0.64, 0.68 | 0.81, 0.84 | 0.91, 0.82 | 0.98, 0.84 |
+| Length of the bar, from the plates | 2.2 m | 1.59 m | 2.00 m | | |
+| Change in the lifter's distance between logged frames (standard deviation) | small | 7.9% | 3.1% | 5.1% | 0.6% |
+
+The lifter's height is what the scale is set by, so it had to come out; the plates and the bar are not used. What
+keeps plates from being round is the depth across their face, which the model exaggerates.
 
 The recording also contains the video frames and time series of bar height and vertical speed.

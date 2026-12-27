@@ -9,7 +9,7 @@ taken from the code.
 |---|---|
 | Film from directly side-on | Horizontal bar travel and joint angles are measured in the image plane. They are only correct when the image plane is the plane the lift happens in. Up to 50° off, bar travel can be worked out from the two plates, less exactly. |
 | Have something upright in the background (a rack, a door frame, a wall edge) | It tells how far the camera is rolled. Without it, a phone leaning by 2° moves the bar 4 cm forward or back over the height of a lift, and nothing shows it. |
-| Put the camera at about hip height, level | The tracker expects the plate's long axis to be near vertical, and one scale is used for the whole bar path. A level camera at mid-height keeps both assumptions close to true. |
+| Put the camera at about hip height, level | The tracker expects the plate's long axis to be near vertical, and one scale is used for the whole bar path. A level camera at mid-height keeps both assumptions close to true. Within 5° of level, and with the camera no lower than the knees, the scale from `--height-cm` can also be read where you lift and not only where you stand. |
 | Use a tripod or prop the phone. Do not move it | The camera is assumed to be fixed. Bar positions are compared in pixels across the clip, and the background model is a median over the clip. |
 | Keep the whole lift in frame, with headroom above the bar overhead | Jerks and snatches can take the bar and plates out of the top of the picture. The bar path is clipped there, and the plate cannot be seen. The snatch/clean decision and the jerk check look at whether the wrists end above the head. |
 | Keep both feet in frame | Ankles, heels and toes are used for standing height, the floor level, which way the lifter faces, and foot displacement. |
@@ -43,8 +43,8 @@ only meaningful if the camera did not move.
 
 - `trackers/barbell.stature_px` measures standing height from the ankles to the head keypoint. It sets
   the expected plate size before any plate has been found.
-- `segment.floor_level` finds the bar height at rest from frames where the hands are at shin level
-  (less than a quarter of standing height above the ankles) and the bar is still. The bar only counts
+- `segment.floor_levels` finds the bar height on the floor each time the hands are down at shin level
+  (less than a fifth of standing height above the ankles). The bar only counts
   as on the floor while the hands are down there too.
 - Squat reps are checked against the knees: a dip of the bar only counts if a knee is clearly bent at
   the bottom.
@@ -147,8 +147,8 @@ Pass the lifter's real height:
 uv run oly-coach analyze lift.mp4 --height-cm 175
 ```
 
-Body measurements then use `height / standing height in pixels` as their scale. Bar metrics are not
-affected by this flag.
+Body measurements then use `height / standing height in pixels` as their scale. So do the bar's distances and speeds
+when both plates were tracked (see [The scale](usage.md#the-scale)).
 
 When both plates are visible and tracked (which happens off side-on), the scale is taken midway between
 them, which is the scale at the lifter. The flag is still the more direct fix.

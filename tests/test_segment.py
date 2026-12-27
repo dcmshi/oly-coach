@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 
 from oly_coach import segment
+from oly_coach.analysis import analyse
+from oly_coach.trackers.barbell import fuse
 from oly_coach.types import KP, BarTrack, PoseTrack
 
 from . import synth
@@ -175,6 +177,47 @@ def test_floor_level_without_pose_is_the_lowest_sustained_height(snatch_bar):
 def test_floor_level_with_pose_uses_the_setup_position(snatch_bar, snatch_pose):
     k = synth.kin(snatch_bar, snatch_pose)
     assert segment.floor_level(k, snatch_pose) == pytest.approx(0.0, abs=0.01)
+
+
+def drifting_set(shift_m: float, rest_s: float = 1.0):
+    """Three snatches, each put down `shift_m` lower in the picture than the one before, with the lifter down there too."""
+    bar = synth.repeat_from_floor(synth.snatch()[0], 3, rest_s=rest_s)
+    pose = synth.pose_for_pull(bar)
+    n = len(bar) // 3  # the lifter steps while the bar is overhead
+    at = np.interp(np.arange(len(bar)), [0.45 * n, 0.6 * n, 1.45 * n, 1.6 * n], [0, 1, 1, 2]) * shift_m / synth.SCALE
+    bar.xy_px[:, 1] += at
+    pose.xy_px[:, :, 1] += at[:, None]
+    return synth.kin(bar, pose), pose
+
+
+@pytest.mark.parametrize("rest_s", [1.0, 0.05])
+@pytest.mark.parametrize("shift_m", [-0.15, 0.0, 0.15])
+def test_pull_reps_when_the_bar_is_put_down_nearer_or_farther_each_time(shift_m, rest_s):
+    k, pose = drifting_set(shift_m, rest_s)
+    found = segment.pull_reps(k, pose=pose)
+    assert len(found) == 3
+    level = segment.floor_levels(k, pose)
+    for i, r in enumerate(found):
+        assert level[r.events["liftoff"]] == pytest.approx(-i * shift_m, abs=0.03)
+
+
+def test_floor_levels_leave_out_the_lifter_bending_down_away_from_the_bar():
+    """At the end the lifter walks up to the camera: the hands go below the picture's floor, and the track with them."""
+    k, pose = drifting_set(-0.1)
+    end = slice(len(k.y) - 20, len(k.y))
+    k.y[end] = -1.0
+    level = segment.floor_levels(k, pose)
+    assert isinstance(level, np.ndarray) and level.min() > -0.25
+    assert len(segment.pull_reps(k, pose=pose)) == 3
+    assert len(segment.pull_reps(k, pose=pose, floor=0.0)) < 3  # what one level for the clip makes of this set
+
+
+def test_floor_levels_without_pose_or_low_hands_is_the_one_level(snatch_bar, snatch_pose):
+    k = synth.kin(snatch_bar, snatch_pose)
+    assert segment.floor_levels(k) == segment.floor_level(k)
+    hidden = PoseTrack(snatch_pose.xy_px, snatch_pose.conf.copy())
+    hidden.conf[:, [KP["l_wrist"], KP["r_wrist"]]] = 0.0
+    assert segment.floor_levels(k, hidden) == segment.floor_level(k, hidden)
 
 
 def test_hands_height_rel(snatch_bar, snatch_pose):
@@ -584,3 +627,155 @@ def test_a_squat_with_the_hands_hidden_at_the_bottom_is_still_a_squat(rack):
     low = synth.metric(bar)[1] < -0.3
     pose.conf[np.ix_(low, [KP["l_wrist"], KP["r_wrist"]])] = 0.0
     assert segment.classify_lift(synth.kin(bar, pose), pose)[0] == f"{rack}_squat"
+
+
+# ------------------------------------------------------------ events in the hard cases
+
+
+def heights(knots: list[tuple[float, float]], seconds: float) -> BarTrack:
+    t = np.arange(0, seconds, 1 / FPS)
+    return synth.to_track(np.zeros_like(t), synth._curve([*knots, (seconds + 1, knots[-1][1])], t), origin=(400.0, 600.0))
+
+
+# from the shoulders: dip, hold it low, sink a little more, drive, catch, stand up
+PAUSE_JERK = [(0, 0), (2.0, 0), (2.35, -0.15), (2.45, -0.16), (3.0, -0.16), (3.2, -0.20), (3.45, 0.20), (3.6, 0.37), (3.8, 0.30),
+              (3.95, 0.30), (4.65, 0.60)]
+
+
+def test_the_dip_of_a_pause_jerk_starts_at_the_shoulders_not_at_the_pause():
+    k = synth.kin(heights(PAUSE_JERK, 7.0))
+    (r,) = segment.jerk_reps(k)
+    assert r.start / FPS == pytest.approx(2.0, abs=0.1) and r.start == r.events["jerk_dip_start"]
+    assert r.events["jerk_dip_bottom"] / FPS == pytest.approx(3.2, abs=0.05)
+
+
+def test_how_fast_a_paused_dip_is_reversed_is_read_after_the_pause():
+    m = analyse(heights(PAUSE_JERK, 7.0), FPS, lift="jerk").analysis.reps[0].metrics
+    assert m["jerk_dip_depth_m"] == pytest.approx(0.20, abs=0.01) and m["jerk_dip_time_s"] == pytest.approx(1.2, abs=0.1)
+    assert m["jerk_braking_time_s"] < 0.2  # not the 0.8 s since the fast part of the dip
+
+
+@pytest.mark.parametrize("before", [[(0, 0.10), (1.2, 0.10), (1.5, 0)], [(0, 0.6), (0.8, 0.6), (1.6, 0)]], ids=["settles", "lowered"])
+def test_a_bar_that_comes_down_to_the_shoulders_is_not_dipping_yet(before):
+    k = synth.kin(heights([*before, (2.0, 0), (2.35, -0.15), (2.6, 0.20), (2.75, 0.37), (2.95, 0.30), (3.1, 0.30), (3.8, 0.60)], 6.0))
+    (r,) = segment.jerk_reps(k, lo=round(1.3 * FPS))
+    assert r.start / FPS == pytest.approx(2.0, abs=0.1)
+
+
+def test_a_jerk_caught_without_any_drop_still_has_a_top_and_a_catch():
+    """The bar slows to a crawl in the split and goes on up with the lifter: it never quite stops."""
+    k = synth.kin(heights([(0, 0), (1.0, 0), (1.35, -0.17), (1.6, 0.20), (1.8, 0.35), (2.05, 0.365), (2.7, 0.60)], 5.0))
+    (r,) = segment.jerk_reps(k)
+    e = r.events
+    assert k.vy[e["jerk_peak_velocity"] + 1: e["jerk_end"] - 5].min() > 0  # what made all three land on the last frame
+    assert 1.75 < e["jerk_peak_height"] / FPS < 2.1 and e["jerk_catch"] == e["jerk_peak_height"]
+    assert e["jerk_end"] / FPS == pytest.approx(2.7, abs=0.15)
+
+
+def test_a_push_press_that_stalls_ends_at_lockout():
+    bar = heights([(0, 0), (1.0, 0), (1.35, -0.17), (1.6, 0.20), (1.9, 0.44), (2.05, 0.435), (2.6, 0.55), (3.4, 0.55), (4.2, 0)], 6.0)
+    k = synth.kin(bar)
+    (stalled,) = segment.jerk_reps(k)
+    assert k.y[stalled.events["jerk_peak_height"]] == pytest.approx(0.44, abs=0.01)  # a jerk may be caught there
+    (r,) = segment.jerk_reps(k, press=True)
+    e = r.events
+    assert e["jerk_peak_height"] == e["jerk_catch"] == e["jerk_end"] == r.end
+    assert k.y[r.end] == pytest.approx(0.55, abs=0.02) and r.end / FPS < 3.4
+    assert analyse(bar, FPS, lift="push_press").analysis.reps[0].metrics["jerk_drive_height_m"] == pytest.approx(0.55, abs=0.02)
+
+
+@pytest.mark.parametrize("size", [0.45, 0.6, 1.3])
+def test_reps_and_events_do_not_depend_on_the_size_of_the_plates(size):
+    """Small iron plates, read as 450 mm ones, make every distance too large. The lifter is as tall as ever."""
+    bar = synth.repeat_from_floor(synth.clean_and_jerk(), 2)
+    pose = synth.pose_for_pull(bar)
+    want = segment.pull_reps(synth.kin(bar, pose), pose=pose)
+    assert len(want) == 2 and all("jerk_end" in r.events for r in want)
+    odd = BarTrack(bar.xy_px, bar.radius_px * size, bar.conf)
+    assert [r.events for r in segment.pull_reps(synth.kin(odd, pose), pose=pose)] == [r.events for r in want]
+    got = analyse(odd, FPS, pose).analysis
+    assert got.lift == "clean_and_jerk" and got.reps[0].metrics["peak_height_m"] == pytest.approx(0.95 / size, rel=0.02)  # measured as before
+
+
+def test_a_clean_that_goes_straight_into_the_jerk_has_both():
+    """No rest on the shoulders: the bar turns round at the top of the recovery and is in the dip."""
+    t = np.arange(0, 6.0, 1 / FPS)
+    y = synth._curve([(0, 0), (0.5, 0), (1.0, 0.40), (1.3, 0.85), (1.45, 1.10), (1.7, 1.10), (2.2, 1.25), (2.55, 1.02), (2.8, 1.45), (2.95, 1.62),
+                      (3.15, 1.55), (3.3, 1.55), (4.0, 1.85), (7, 1.85)], t)
+    bar = synth.to_track(np.zeros_like(t), y)
+    k, pose = synth.kin(bar), synth.pose_for_pull(bar)
+    i = round(2.1 * FPS) + int(np.argmax(k.vy[round(2.1 * FPS):] < 0))
+    k.vy[i - 3: i + 3] = [0.3, 0.2, 0.1, -0.1, -0.2, -0.3]  # a turn between two frames, as most are at 30 a second
+    for (r,) in (segment.pull_reps(k), segment.pull_reps(k, pose=pose)):
+        assert t[r.events["recovery_end"]] == pytest.approx(2.2, abs=0.1)
+        assert t[r.events["jerk_dip_bottom"]] == pytest.approx(2.55, abs=0.05) and t[r.end] == pytest.approx(4.0, abs=0.2)
+
+
+def test_a_bounce_in_the_squat_is_not_standing_up():
+    """The bar comes up, sinks back and then goes on up, all with the knees bent: the clean is not over, and nothing is a jerk."""
+    t = np.arange(0, 6.0, 1 / FPS)
+    y = synth._curve([(0, 0), (0.5, 0), (1.0, 0.40), (1.3, 0.85), (1.45, 0.95), (1.70, 0.60), (1.9, 0.60), (2.1, 0.69), (2.3, 0.62), (3.3, 1.25),
+                      (7, 1.25)], t)
+    bar = synth.to_track(np.zeros_like(t), y)
+    crouch = np.where(t < 1.45, 0.6 * np.clip(1 - y / 0.55, 0, 1), np.clip((1.25 - y) / 0.65, 0, 1))
+    pose = synth.pose_for_pull(bar, crouch=crouch)
+    (r,) = segment.pull_reps(synth.kin(bar, pose), pose=pose)
+    assert t[r.events["recovery_end"]] == pytest.approx(3.3, abs=0.2) and "jerk_end" not in r.events
+
+
+def test_standing_up_from_a_snatch_is_not_a_jerk():
+    """The bar stops at the top, settles in two goes and is stood up with: a dip and a rise, but overhead from the start."""
+    t = np.arange(0, 6.0, 1 / FPS)
+    y = synth._curve([(0, 0), (0.5, 0), (1.0, 0.45), (1.25, 1.0), (1.4, 1.30), (1.47, 1.29), (1.6, 1.42), (1.85, 1.20), (2.0, 1.20), (2.4, 1.08),
+                      (2.5, 1.08), (3.6, 1.75), (7, 1.75)], t)
+    bar = synth.to_track(np.zeros_like(t), y)
+    crouch = np.where(t < 1.45, 0.6 * np.clip(1 - y / 0.55, 0, 1), np.clip((1.75 - y) / 0.67, 0, 1))
+    pose = synth.pose_for_pull(bar, crouch=crouch)
+    (alone,) = segment.pull_reps(synth.kin(bar))
+    assert "jerk_end" in alone.events  # the bar by itself does look like one
+    (r,) = segment.pull_reps(synth.kin(bar, pose), pose=pose)
+    assert "jerk_end" not in r.events and segment.classify_lift(synth.kin(bar, pose), pose)[0] == "snatch"
+
+
+@pytest.mark.parametrize("dip, found", [(0.30, True), (0.50, True), (0.70, False)])
+def test_hands_that_go_overhead_allow_a_deeper_dip(dip, found):
+    """A plate near the lens moves further in the picture than the bar does. With the hands to go by, a deep dip is one."""
+    t = np.arange(0, 6.5, 1 / FPS)
+    y = synth._curve([(0, 0), (0.5, 0), (1.0, 0.40), (1.3, 0.85), (1.45, 0.95), (1.70, 0.80), (1.9, 0.80), (2.8, 1.25), (3.2, 1.25),
+                      (3.6, 1.25 - dip), (3.95, 1.45), (4.1, 1.62), (4.3, 1.55), (4.45, 1.55), (5.15, 1.85), (8, 1.85)], t)
+    bar = synth.to_track(np.zeros_like(t), y)
+    pose = synth.pose_for_pull(bar)
+    (r,) = segment.pull_reps(synth.kin(bar, pose), pose=pose)
+    assert ("jerk_end" in r.events) == found
+
+
+def two_step_recovery() -> BarTrack:
+    """A jerk stood up with in two goes: up on the split legs, a short rest, and 4 cm more with the feet together."""
+    return heights([(0, 0), (1.0, 0), (1.35, -0.17), (1.6, 0.20), (1.75, 0.37), (1.95, 0.30), (2.1, 0.30), (2.7, 0.56), (3.0, 0.56), (3.3, 0.60)], 7.0)
+
+
+def test_a_jerk_ends_at_full_height():
+    k = synth.kin(two_step_recovery())
+    (r,) = segment.jerk_reps(k)
+    assert r.end / FPS == pytest.approx(3.3, abs=0.15) and k.y[r.end] == pytest.approx(0.60, abs=0.01)
+
+
+@pytest.mark.parametrize("lift", ["jerk", "snatch"])
+def test_coming_nearer_the_camera_with_the_bar_overhead_is_not_standing_taller(lift):
+    """Half a metre nearer from 3 m raises the bar in the picture by a fifth of its height above the lens."""
+    if lift == "jerk":
+        bar = two_step_recovery()
+        pose, start, ends = synth.pose_for_jerk(bar), 1.40, 3.3
+    else:
+        bar, _ = synth.snatch()
+        t = np.arange(len(bar)) / FPS
+        up = synth.metric(bar)[1]
+        pose = synth.pose_for_pull(bar, crouch=np.where(t < 1.45, 0.6 * np.clip(1 - up / 0.55, 0, 1), np.clip((1.75 - up) / 0.67, 0, 1)))
+        start, ends = 0.225, 2.8
+    t = np.arange(len(bar)) / FPS
+    walk = 0.5 * np.clip((t - ends - 0.5) / 0.8, 0, 1)
+    plates, seen, camera = synth.filmed(bar, pose, 0.0, side=walk, start_height=start)
+    k = analyse(fuse(plates, seen, FPS), FPS, seen, lift=lift, height_m=synth.STATURE, camera=camera)
+    (r,) = k.analysis.reps
+    assert k.bar.y[round((ends + 1.5) * FPS)] > k.bar.y[r.end] + 0.10  # so it looks in the picture
+    assert r.end / FPS == pytest.approx(ends, abs=0.25)

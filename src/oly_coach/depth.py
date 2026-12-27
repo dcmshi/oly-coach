@@ -38,10 +38,12 @@ class DepthEstimator:
         self.session = ort.InferenceSession(str(model_path(size)), providers=[*providers, "CPUExecutionProvider"])
         self.long_side = long_side
 
-    def __call__(self, frame_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Returns depth (h, w), confidence (h, w) and 3x3 intrinsics, all at the model's working resolution.
+    def __call__(self, frame_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Returns depth (h, w) and confidence (h, w), both at the model's working resolution.
 
-        Depth is up to an unknown scale; see scene3d for how the plate fixes it.
+        Depth is up to an unknown scale; see scene3d for how that is found. The model also gives intrinsics,
+        which are not used: for an upright picture its vertical focal length comes out 1.2 times the
+        horizontal one, where the same picture on its side gives two alike. That squashed the cloud by 17%.
         """
         h, w = frame_bgr.shape[:2]
         s = self.long_side / max(h, w)
@@ -49,8 +51,7 @@ class DepthEstimator:
         img = cv2.resize(frame_bgr, (nw, nh), interpolation=cv2.INTER_AREA)[:, :, ::-1].astype(np.float32) / 255.0
         x = ((img - _MEAN) / _STD).transpose(2, 0, 1)[None, None]
         outputs = cast("list[np.ndarray]", self.session.run(None, {"pixel_values": np.ascontiguousarray(x)}))
-        depth, conf, _, K = outputs
-        return depth[0, 0], conf[0, 0], K[0, 0]
+        return outputs[0][0, 0], outputs[1][0, 0]
 
 
 def backproject(depth: np.ndarray, K: np.ndarray) -> np.ndarray:

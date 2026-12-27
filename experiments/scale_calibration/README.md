@@ -1,6 +1,7 @@
 # Does calibrating the camera per clip fix the metric scale?
 
-**No, and nothing here is wired into the pipeline.** The idea was that the phone looks up from a low
+**No, but one small part of it is now in the pipeline.** "Level, one scale" became `src/oly_coach/scale.py`, for
+the reason in the last section. Nothing else here is used. The idea was that the phone looks up from a low
 position, so one scale for the whole clip reads short overhead. On the footage tried, the phone is about
 a metre up and within 4° of level. Correcting for the tilt it does have changes the result by 1% or less.
 
@@ -163,10 +164,12 @@ and 2.64 to 2.98, 3.01, 2.34 and 2.74 m/s. That matters to anyone comparing one 
    The reach factors (1.13 and 1.23 of standing height) are good to about 3%, and the error left is 3 to 5%.
    The best estimates here put the bar at about 1.10 and 1.18 of standing height, which a slightly shorter arm
    or a wider grip would explain. Until this is known, tuning the scale towards 1.00 is tuning to a guess.
-2. **Consider "level, one scale"** as a small change to the height scale. It needs no focal length, no room
+2. **"Level, one scale" has been adopted** as a small change to the height scale. It needs no focal length, no room
    lines and no new input: multiply the standing height in pixels by how far the ankles are below the middle
-   of the picture during the lifts, over the same while standing. It was left out because its gain is in
-   scatter only, on snatches from four camera positions, and the median did not move.
+   of the picture during the lifts, over the same while standing. Its gain is in scatter only, on snatches from
+   four camera positions, and the median did not move. The pipeline's version takes the 90th percentile of the upright
+   frames and not their median, as the height scale itself does. So where nobody moves nothing changes, and the results
+   differ from the column here by 1.4% at most.
 
 ## Rerunning it
 

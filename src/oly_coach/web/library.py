@@ -440,6 +440,7 @@ class Library:
             "fps": an["fps"], "reps": an["reps"], "notes": notes, "facing": an.get("facing", 1),
             "scale": {"mm_per_px": 1000 * an["m_per_px"], "from": an.get("scale_source") or "plate",
                       "plate_mm_per_px": 1000 * an["plate_m_per_px"] if an.get("plate_m_per_px") else None,
+                      "standing_mm_per_px": 1000 * an["height_m_per_px"] if an.get("height_m_per_px") else None, "why": an.get("scale_why") or "",
                       "stature_m": an.get("stature_m"), "stature_from": an.get("stature_source")},
             "files": [n for n in FILES if (run / n).is_file()], "old_files": [n for n in FILES if _older(run, n)],
             "tracks": (run / "tracks.npz").is_file(), "cloud": (run / SCENE).is_file() or (run / CLOUD).is_file(),

@@ -51,7 +51,7 @@ WORKER = """
     import argparse, sys
     import numpy as np
     ap = argparse.ArgumentParser()
-    for name in ("--video", "--boxes", "--out", "--device"):
+    for name in ("--video", "--boxes", "--out", "--device", "--focal-px"):
         ap.add_argument(name)
     a = ap.parse_args()
     MODE
@@ -63,7 +63,7 @@ WORKER = """
     print(f"body3d: {len(frames)}/{len(frames)}", flush=True)
     print("noise the caller should not echo", flush=True)
     np.savez(a.out, frames=frames, joints=joints, names=np.array(NAMES), up=np.array([0.0, -1.0, 0.0]),
-             model="fake " + a.device, focal_px=1920.0)
+             model="fake " + a.device, focal_px=float(a.focal_px or 1920))
     print("body3d: done 0.1s on test", flush=True)
 """
 

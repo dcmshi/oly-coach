@@ -57,7 +57,7 @@ function draw(width, groups, m) {
       const tell = () => {
         const box = column.querySelector(".hit").getBoundingClientRect();
         showTip(box.left + box.width / 2, box.top, h("b", null, c.name), ...SET_KEYS.includes(m.key)
-          ? [got.length ? `${m.label} ${value(m, got[0].v, true)}, over ${plural(Math.round(c.consistency.reps), "rep")}` : "It takes three completed reps, and a camera near enough to side-on"]
+          ? [got.length ? `${m.label} ${value(m, got[0].v, true)}, over ${Math.round(c.consistency.reps)} ${c.consistency.of ?? "reps"}` : "It takes three completed reps, and a camera near enough to side-on"]
           : lost(c, m.key) ? [`Left out: ${c.forward.why}`] : c.reps.map((r) => `Rep ${r.index}: ${value(m, r.metrics[m.key], true)}${r.failed ? ", failed attempt" : r.flags.length ? `, ${r.flags.map(([f]) => flag(f).toLowerCase()).join(", ")}` : ""}`));
       };
       column.addEventListener("mouseenter", tell);

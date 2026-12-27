@@ -115,7 +115,9 @@ implementation, which has a large fixed cost per call (see below).
 - **The camera is assumed level**: `up` is always `[0, -1, 0]`. A tilted phone tilts the trunk angle
   by the same amount. Knee and hip angles do not depend on it.
 - **Camera intrinsics are assumed**: focal length = the longer image side in pixels, principal point
-  at the image centre, unless `--focal-px` is given. Lens distortion is ignored.
+  at the image centre, unless `--focal-px` is given. `oly-coach` gives the one it uses for the rest of the clip, 0.86 of
+  that side by default. It sets how far away the joints are; the angles moved by 1.1° at most between the two on 52
+  frames of a snatch and a back squat. Lens distortion is ignored.
 - **Each frame is estimated independently.** There is no temporal smoothing here, and limb lengths
   vary by a few millimetres from frame to frame. Smooth the angles downstream.
 - **Sensitive to the crop on hard frames.** Changing the box padding slightly moved the far-side knee

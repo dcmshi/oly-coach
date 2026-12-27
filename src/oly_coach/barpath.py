@@ -209,14 +209,17 @@ def deviation(x: np.ndarray, y: np.ndarray) -> dict[str, float]:
             "path_max_backward_m": max(0.0, float(-x[b])), "path_max_backward_height_m": float(y[b])}
 
 
-def consistency(reps: Sequence[RepAnalysis], paths: Sequence[BarKinematics]) -> dict[str, float]:
+def consistency(reps: Sequence[RepAnalysis], paths: Sequence[BarKinematics]) -> dict:
     """How alike the paths of a clip's reps are: their spread at matched heights, and at the catch.
 
     Compared from the start of the rep to the top of the pull, of the drive, or to the bottom of the
-    squat, every 5 cm of height. The spread is the standard deviation between reps. Needs three.
+    squat, every 5 cm of height. The spread is the standard deviation between reps. Needs three. In a clip
+    of cleans and jerks only one of the two parts is compared, and `of` says which.
     """
-    spans = (("liftoff", "peak_height", "catch"), ("jerk_dip_bottom", "jerk_peak_height", "jerk_catch"), ("descent_start", "bottom", "bottom"))
-    for start, top, caught in spans:
+    spans = (("liftoff", "peak_height", "catch", "cleans"), ("jerk_dip_bottom", "jerk_peak_height", "jerk_catch", "jerks"),
+             ("descent_start", "bottom", "bottom", "reps"))
+    for start, top, caught, compared in spans:
+        part = compared
         same = [(r.events, k) for r, k in zip(reps, paths) if not r.failed and {start, top, caught} <= r.events.keys()]
         if len(same) >= 3:
             break
@@ -231,7 +234,8 @@ def consistency(reps: Sequence[RepAnalysis], paths: Sequence[BarKinematics]) -> 
         curves.append((up[first], x[first]))
         reach.append(up[-1])
     heights = np.arange(0.05, min(reach), 0.05)
-    out = {"reps": float(len(same))}
+    both = all(any(e in r.events for r in reps) for e in ("liftoff", "jerk_dip_start"))
+    out: dict = {"reps": float(len(same)), "of": part if both else "reps"}
     if len(heights):
         spread = np.std([np.interp(heights, y, x) for y, x in curves], axis=0, ddof=1)
         out |= {"path_spread_m": float(np.sqrt(np.mean(spread ** 2))), "path_spread_max_m": float(spread.max()),

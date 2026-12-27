@@ -149,7 +149,7 @@ makes it larger, in the place of the charts.
 | Bar path | The clip has reps | The bar from the side, to scale: [see below](#the-bar-path) |
 | Body model | The run has `body3d.npz` (`--body3d`) | A 3D figure estimated from the one camera, during lifts only. `Side` turns it square to the bar, whatever angle the clip was filmed from. The bar is drawn through the wrists, not measured |
 | Flat sketch | The run has no body model | The 2D tracking stood upright, with the bar as the camera saw it. It has no depth |
-| Point cloud | The run has `scene.rrd` (`--cloud`) | The room and the lifter, thinned from the viewer recording. For looking, not measuring |
+| Point cloud | The run has `scene.rrd` (`--cloud`) | The room and the lifter, thinned from the viewer recording. For looking, not measuring: see [the viewer](usage.md#scenerrd-the-viewer), also for recordings that look squashed |
 
 The last three can be turned: drag, scroll to zoom, double-click to reset.
 
@@ -163,7 +163,7 @@ three or more of a kind how alike their bar paths are; the findings for the rep 
 first, each with its reference and source); and every metric for all reps side by side. A finding that starts
 with `Too close to call` is not a warning: the value is nearer to its limit than can be measured from that
 camera angle. A vision model's check is shown if there is one. Whether distances and speeds
-were scaled from the plate or from the lifter's height, and by how much the two differ, is with the
+were scaled from the plate or from the lifter's height, where that height was read, and by how much they differ, is with the
 scale warning if there is one, and otherwise under `About this clip`.
 
 ### The bar path

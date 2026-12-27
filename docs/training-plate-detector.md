@@ -240,6 +240,20 @@ uv run oly-coach analyze path/to/lift.mp4 --retrack --classical --out runs/lift-
 `batch` has no `--classical` flag and always uses the model when one is found. `testbed/run.py` has the
 flag, for scoring both trackers on the same labelled clips.
 
+### Trying a new model before switching to it
+
+Write it somewhere else, for example `--out models/candidates/plates_v2.onnx`, and point the environment variable at
+it. Runs that are already tracked keep their pose with `--retrack-bar`:
+
+```
+OLY_COACH_PLATE_MODEL=models/candidates/plates_v2.onnx uv run oly-coach analyze path/to/lift.mp4 --out runs/try --retrack-bar
+```
+
+Compare on clips neither model was trained on, and look at more than the number of reps: a count can be right with
+the rep in the wrong place, so check on the keyframe sheet that the bottom of the squat is the bottom. More plates
+found also does not have to mean a better bar path. The tracker drops plates whose size does not fit the lifter's
+height, and with only one plate in view it leans on the wrists.
+
 ## How the detector is used
 
 The detector only replaces the per-frame candidate step. Its boxes become plate candidates (centre,

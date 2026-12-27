@@ -136,7 +136,8 @@ export function note(text) {
   if (angle) return { level: 1, calm: true, title: `Filmed ${angle[1]}° off side-on: bar path left out`, text };
   const near = text.match(/^Filmed about (\d+)°.*? good to about (\d+) cm low in the lift and (\d+) cm overhead/);
   if (near) return { level: 1, calm: true, title: `Filmed ${near[1]}° off side-on: bar path ±${near[2] === near[3] ? "" : `${near[2]} to `}${near[3]} cm`, text };
-  if (text.startsWith("Bar path across the")) return { level: 3, title: "Spread between the reps", text }; // shown with the reps, from the numbers themselves
+  const across = text.match(/^Bar path across the \d+ (\w+)/);
+  if (across) return { level: 3, title: `Spread between the ${across[1]}`, text }; // shown with the reps, from the numbers themselves
   const seen = text.match(/^A plate was visible in (\d+%)/);
   if (seen) return { level: 1, title: `Plate seen in ${seen[1]} of the lift; the hands fill in the rest`, text };
   if (text.startsWith("Ignored")) return { level: 2, title: "Some movement was not counted as a lift", text };

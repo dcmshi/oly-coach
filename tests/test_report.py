@@ -236,7 +236,8 @@ def test_report_says_when_the_scale_came_from_the_lifters_height(snatch_bar, sna
     bar = BarTrack(snatch_bar.xy_px, snatch_bar.radius_px, snatch_bar.conf, snatch_bar.aspect, at_lifter=True)
     res = analyse(bar, synth.FPS, snatch_pose, lift="snatch", height_m=1.80)
     text = report.to_markdown(res)
-    assert "mm per pixel (from the lifter's height; the 450 mm plate alone gives 4.50)" in text
+    assert "mm per pixel (from the lifter's height where they stand, not moved to where they lift: " in text  # no camera tilt here
+    assert "; the 450 mm plate alone gives 4.50)" in text
     assert "(bar and body measurements are scaled to it, not to the plate)" in text
     d = report.to_dict(res)
     assert d["scale_source"] == "height" and d["plate_m_per_px"] == pytest.approx(0.0045)

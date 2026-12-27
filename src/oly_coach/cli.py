@@ -115,6 +115,8 @@ def _classify(args: argparse.Namespace, pose: PoseTrack | None, fps: float) -> t
 def analyze(args: argparse.Namespace) -> int:
     src = Path(args.video)
     meta = video.probe(src)
+    focal = getattr(args, "focal_px", None)
+    camera.check_focal(focal or 0.0, meta.width, meta.height)
     out = Path(args.out) if args.out else Path("runs") / src.stem
     out.mkdir(parents=True, exist_ok=True)
     print(f"{src.name}: {meta.width}x{meta.height}, {meta.fps:.1f} fps, {meta.n_frames} frames -> {out}")
@@ -200,7 +202,8 @@ def analyze(args: argparse.Namespace) -> int:
         # Without one plate there is no scale and no bar path worth the name; say so instead of failing deeper down.
         raise NoPlate("no plate was found anywhere in this clip, so the bar could not be tracked or measured. "
                       "Check that full-size plates are in view; a front view, where the plates are edge-on, does not work.")
-    tilt = camera.cached(src, out / "camera.json", redo=args.retrack)
+    tilt = camera.cached(src, out / "camera.json", redo=args.retrack, focal=focal)
+    lens = tilt or camera.Camera(meta.width, meta.height, focal=camera.given_focal(out / "camera.json"))  # taken as level
     res = analyse(bar, meta.fps, pose, lift=lift, height_m=height, camera=tilt)
     if guess and lift and not res.analysis.reps:
         # The classifier can be confidently wrong. If its lift is nowhere in the bar path, see what the rules find.
@@ -216,7 +219,7 @@ def analyze(args: argparse.Namespace) -> int:
         res = analyse(bar, meta.fps, pose, lift=lift, height_m=height, camera=tilt)
     body = None
     if getattr(args, "body3d", False):
-        body = _body3d(src, out, res, pose, meta.fps, args.device, args.retrack)
+        body = _body3d(src, out, res, pose, meta.fps, args.device, args.retrack, lens.focal)
         if body is not None:
             notes = res.analysis.notes[:1] if res.analysis.notes[:1] and res.analysis.notes[0].startswith("The pose classifier read") else []
             res = analyse(bar, meta.fps, pose, lift=res.analysis.lift, height_m=height, body3d=body, camera=tilt)
@@ -268,7 +271,7 @@ def analyze(args: argparse.Namespace) -> int:
             except (body3d_pass.Body3DError, OSError, ValueError, KeyError, zipfile.BadZipFile):
                 body = None
         written.append(log_scene(src, out / "scene.rrd", res, bar, pose, every=args.cloud_every, device=args.device,
-                                 spawn=args.show, body3d=body, title=src.name))
+                                 spawn=args.show, body3d=body, title=src.name, camera=lens))
 
     if getattr(args, "quiet", False):
         print(f"  {res.analysis.lift} ({source}): {len(res.analysis.reps)} reps -> {out}")
@@ -315,7 +318,7 @@ def _to_stderr(line: str) -> None:
     sys.stderr.flush()
 
 
-def _body3d(src: Path, out: Path, res, pose: PoseTrack | None, fps: float, device: str, redo: bool):
+def _body3d(src: Path, out: Path, res, pose: PoseTrack | None, fps: float, device: str, redo: bool, focal: float):
     """Run (or reuse) the 3D body pass over the frames inside lifts. A failure never fails the analysis."""
     from . import body3d
 
@@ -331,7 +334,7 @@ def _body3d(src: Path, out: Path, res, pose: PoseTrack | None, fps: float, devic
                 print(f"using cached 3D body joints ({saved})")
                 return body
         print(f"3D body pass on {len(frames)} frames (this takes a few minutes)")
-        body = body3d.run(src, pose, frames, saved, device, body3d.progress_to_stderr)
+        body = body3d.run(src, pose, frames, saved, device, body3d.progress_to_stderr, focal)
         sys.stderr.write("\n")
         return body
     except body3d.Body3DError as e:
@@ -474,7 +477,7 @@ def batch(args: argparse.Namespace) -> int:
                     cloud=False, cloud_every=2, show=False, quiet=True, classical=False,
                     no_classifier=args.no_classifier, skip_unsupported=True,
                     review=args.review, review_model=args.review_model, body3d=args.body3d,
-                    fill_gaps=args.fill_gaps))
+                    fill_gaps=args.fill_gaps, focal_px=args.focal_px))
             d = json.loads((out / "analysis.json").read_text(encoding="utf-8"))
             rows.append((rel, clip.exercise, clip, d, ""))
         except Unsupported as e:
@@ -561,6 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--lift", choices=LIFTS, help="skip auto-detection of the lift type")
     a.add_argument("--height-cm", type=float, help="lifter's height; improves body measurements at oblique angles")
     a.add_argument("--out", help="output directory (default runs/<video name>)")
+    a.add_argument("--focal-px", type=float, help="the camera's focal length in pixels of the video (default: 0.86 of its longer side). Kept with the clip; 0 forgets it")
     a.add_argument("--device", default="auto", help="auto | directml | cuda | cpu")
     a.add_argument("--pose-model", default="balanced", choices=("lightweight", "balanced", "performance"))
     a.add_argument("--no-pose", action="store_true", help="bar only; skips body checks")
@@ -587,6 +591,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--match", help="only files whose path contains this text")
     b.add_argument("--limit", type=int, help="stop after this many files")
     b.add_argument("--height-cm", type=float)
+    b.add_argument("--focal-px", type=float, help="the camera's focal length in pixels of the video (default: 0.86 of its longer side). Kept with the clip; 0 forgets it")
     b.add_argument("--device", default="auto")
     b.add_argument("--pose-model", default="balanced", choices=("lightweight", "balanced", "performance"))
     b.add_argument("--no-video", action="store_true")
@@ -624,7 +629,7 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     try:
         return args.fn(args)
-    except NoPlate as e:
+    except (NoPlate, camera.BadFocal) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
 

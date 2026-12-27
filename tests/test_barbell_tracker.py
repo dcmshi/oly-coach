@@ -16,7 +16,7 @@ from oly_coach.trackers.barbell import (
     stature_px,
     track_bar,
 )
-from oly_coach.types import KP, BarTrack, PoseTrack
+from oly_coach.types import KP, SHAFT_CONF, BarTrack, PoseTrack
 
 from . import synth
 
@@ -343,6 +343,13 @@ def test_priors_from_pose(snatch_bar, snatch_pose):
     assert priors[230].hands is None and priors[230].grip is None
 
 
+def test_priors_take_the_range_of_sizes(snatch_pose):
+    narrow, wide = priors_from_pose(snatch_pose)[0], priors_from_pose(snatch_pose, sizes=B.PLATE_SIZES)[0]
+    assert wide.r_expected == narrow.r_expected == pytest.approx(B.expected_radius(snatch_pose))
+    assert wide.r_min < narrow.r_min and wide.r_max > narrow.r_max
+    assert wide.r_max > 1.9 * wide.r_expected  # the near plate from 1.5 m away
+
+
 def test_priors_scale_with_assumed_stature(snatch_pose):
     tall = priors_from_pose(snatch_pose, assumed_stature_m=2.0)[0]
     assert tall.r_expected == pytest.approx(0.225 / 2.0 * stature_px(snatch_pose))
@@ -485,6 +492,8 @@ def test_hands_per_plate_needs_travel_and_agreement():
     plate = np.column_stack([np.full(120, 300.0), 900 - 500 * t])
     grip = np.column_stack([np.full(120, 400.0), 880 - 400 * t])
     assert B._hands_per_plate(plate, grip, 50.0) == pytest.approx(0.8, abs=1e-6)
+    close_up = np.column_stack([np.full(120, 400.0), 880 - 275 * t])  # filmed from 1.5 m, the near plate 1.8 times as large
+    assert B._hands_per_plate(plate, close_up, 50.0) == pytest.approx(0.55, abs=1e-6)
     wild = grip.copy()
     wild[::9, 1] += 200.0  # the wrists are misplaced now and then: left out of the fit
     assert B._hands_per_plate(plate, wild, 50.0) == pytest.approx(0.8, abs=0.01)
@@ -516,8 +525,82 @@ def test_fuse_leaves_gaps_where_neither_plate_nor_hands_are_seen(snatch_bar, sna
     pose = PoseTrack(snatch_pose.xy_px.copy(), snatch_pose.conf.copy())
     pose.conf[100:160, [KP["l_wrist"], KP["r_wrist"]]] = 0.0
     a, _ = two_plates(snatch_bar)
+    a.xy_px[100:160], a.conf[100:160] = np.nan, 0.0
     fused = fuse_with_hands([a], pose, fps=synth.FPS)
     assert np.isnan(fused.xy_px[120:140]).all() and (fused.conf[120:140] == 0).all()
+
+
+def side_on_squats(near: float = 1.8):
+    """(plate track, bar, pose) of squats filmed from the side, close by: the plate looks `near` times its size at
+    the lifter, moves that much further across the picture, and hides the hands. Where it does, the wrist keypoints
+    are put somewhere on the plate or are not found at all."""
+    bar = synth.squats(reps=2)
+    pose = synth.pose_for_rack(bar)
+    n, r = len(bar), near * synth.R_PX
+    plate = bar.xy_px[0] + (bar.xy_px - bar.xy_px[0]) * near
+    low = bar.xy_px[:, 1] > bar.xy_px[0, 1] + 0.3 * np.ptp(bar.xy_px[:, 1])
+    rng = np.random.default_rng(1)
+    for name in ("l_wrist", "r_wrist"):
+        i = KP[name]
+        pose.xy_px[:, i] += rng.normal(0, 12.0, (n, 2))
+        pose.xy_px[low, i, 1] = bar.xy_px[low, 1].max() + rng.normal(0, 40.0, low.sum())  # stuck near the bottom
+        pose.conf[np.flatnonzero(low)[::2], i] = 0.0
+    return BarTrack(plate, np.full(n, r), np.full(n, 0.9), np.ones(n)), bar, pose
+
+
+def in_radii(track: BarTrack) -> np.ndarray:
+    """The path in plate radii from where it starts, which is what every distance and speed is computed from."""
+    return (track.xy_px - np.nanmedian(track.xy_px[:30], axis=0)) / np.nanmedian(track.radius_px)
+
+
+def test_fuse_single_plate_follows_the_plate_not_the_wrists_it_hides():
+    plate, bar, pose = side_on_squats()
+    assert B._hands_per_plate(plate.xy_px, B._grip(pose), 90.0) is None  # the wrists are no use for the scale
+    fused = fuse_with_hands([plate], pose, fps=synth.FPS)
+    assert (fused.conf > 0.5).all()  # also in the frames where no wrist was found
+    assert np.allclose(in_radii(fused), in_radii(bar), atol=0.02)
+    assert not fused.at_lifter  # the plate's own scale has to be used with it, not the lifter's
+
+
+def test_fuse_single_plate_joins_long_gaps_without_a_step():
+    """The hands stand in for the plate for three seconds. They are a plate or so off, and stay as far off as they were."""
+    plate, bar, _ = side_on_squats()
+    pose = synth.pose_for_rack(bar)
+    wrists = [KP["l_wrist"], KP["r_wrist"]]
+    pose.xy_px[:, wrists, 1] += np.random.default_rng(2).normal(0, 25.0, (len(bar), 1))  # too rough to read a scale from
+    gap = slice(200, 380)
+    plate.xy_px[gap], plate.conf[gap] = np.nan, 0.0
+    fused = fuse_with_hands([plate], pose, fps=synth.FPS)
+    still = np.abs(np.gradient(bar.xy_px[:, 1])) < 0.5
+    steps = np.linalg.norm(np.diff(B._median_filter(fused.xy_px, half=5), axis=0), axis=1)
+    assert np.isfinite(fused.xy_px[gap]).all() and np.allclose(fused.conf[250:330], 0.35)
+    assert steps[198:203].max() < 25.0 and steps[377:382].max() < 25.0 and still.any()
+
+
+def rack_line(n: int, y) -> np.ndarray:
+    """A level line found at height `y` in every frame."""
+    return np.column_stack([np.full(n, 400.0), np.broadcast_to(y, n), np.ones(n), np.zeros(n), np.full(n, 0.9)]).astype(float)
+
+
+def test_fuse_ignores_shaft_lines_that_do_not_move_with_the_plate():
+    """From the side there is no shaft to see, and what is marked as one is the safety bars of the rack."""
+    plate, bar, pose = side_on_squats(near=1.4)
+    gap = slice(150, 190)
+    plate.xy_px[gap], plate.conf[gap] = np.nan, 0.0
+    plain = fuse_with_hands([plate], pose, fps=synth.FPS)
+    plate.shaft_px = rack_line(len(bar), np.where(np.arange(len(bar)) % 9 < 4, 330.0, 450.0))
+    fused = fuse_with_hands([plate], pose, fps=synth.FPS)
+    assert np.allclose(fused.xy_px, plain.xy_px, equal_nan=True) and np.array_equal(fused.conf, plain.conf)
+
+
+def test_fuse_ignores_shaft_lines_that_no_plate_vouches_for():
+    plate, bar, pose = side_on_squats(near=1.4)
+    seen = np.zeros(len(bar), bool)
+    seen[:60] = True
+    plate.xy_px[~seen], plate.conf[~seen] = np.nan, 0.0
+    plate.shaft_px = rack_line(len(bar), 330.0)
+    plate.shaft_px[:55] = np.nan  # five frames with both
+    assert not np.isclose(fuse_with_hands([plate], pose, fps=synth.FPS).conf, SHAFT_CONF).any()
 
 
 # ------------------------------------------------------------------ track_bar
@@ -590,6 +673,53 @@ def test_bar_tracker_with_pose_and_two_plates(snatch_bar, snatch_pose):
     assert np.allclose(bar.radius_px, R_BAR)
     assert bar.view_aspect() == pytest.approx(0.6, abs=0.01)
     assert (bar.conf > 0.5).all()
+
+
+def test_track_plates_accepts_a_near_plate_almost_twice_the_expected_size():
+    plate, bar, pose = side_on_squats(near=1.8)
+    calls = iter(range(len(bar)))
+    blank = np.zeros((1000, 800, 3), np.uint8)
+    tracks = B.track_plates((blank for _ in range(len(bar))), pose,
+                            detector=lambda frame: np.array([[*plate.xy_px[next(calls)], 180.0, 180.0, 0.9]], dtype=np.float32))
+    assert len(tracks) == 1 and (tracks[0].conf > 0.5).mean() > 0.95
+    assert np.nanmedian(tracks[0].radius_px) == pytest.approx(90.0)
+
+
+def test_track_plates_prefers_the_usual_size_to_small_plates_parked_along_the_way(snatch_bar, snatch_pose):
+    """Small plates on a rack, right behind where the bar is held at the start and overhead, look better than the
+    bar's own plate, which is missed in one frame out of six. A track of them covers less of the lift."""
+    n = len(snatch_bar)
+    plate = snatch_bar.xy_px + np.array([-75.0, 0.0])
+    parked = [snatch_bar.xy_px[t] + np.array([-60.0, 10.0]) for t in (0, n - 1)]
+    calls = iter(range(n))
+
+    def detector(frame):
+        i = next(calls)
+        rows = [[*p, 56.0, 56.0, 0.95] for p in parked] + ([[*plate[i], 100.0, 100.0, 0.4]] if i % 6 else [])
+        return np.array(rows, dtype=np.float32)
+
+    blank = np.zeros((1000, 800, 3), np.uint8)
+    (track,) = B.track_plates((blank for _ in range(n)), snatch_pose, detector=detector)
+    assert np.nanmedian(track.radius_px) == pytest.approx(50.0) and (track.conf > 0.5).mean() > 0.8
+
+
+def test_track_plates_keeps_the_near_plate_when_the_far_one_shows_now_and_then(snatch_bar, snatch_pose):
+    """From the side the near plate is in front of the hands. In some frames it is a little to their left, and in
+    others the far plate comes out from behind on their right: two sparse tracks, not a better account of the bar."""
+    n = len(snatch_bar)
+    near = snatch_bar.xy_px + np.where((np.arange(n) % 40 < 6)[:, None], [-28.0, 0.0], [0.0, 0.0])
+    far = snatch_bar.xy_px + np.array([70.0, -10.0])
+    calls = iter(range(n))
+
+    def detector(frame):
+        i = next(calls)
+        rows = [[*near[i], 120.0, 120.0, 0.9]] + ([[*far[i], 60.0, 60.0, 0.8]] if i % 40 > 30 else [])
+        return np.array(rows, dtype=np.float32)
+
+    blank = np.zeros((1000, 800, 3), np.uint8)
+    tracks = B.track_plates((blank for _ in range(n)), snatch_pose, detector=detector)
+    assert len(tracks) == 1 and (tracks[0].conf > 0.5).mean() > 0.95
+    assert np.allclose(tracks[0].xy_px, near, atol=1.0)
 
 
 def test_bar_tracker_with_pose_and_no_plate_follows_the_wrists(snatch_bar, snatch_pose):

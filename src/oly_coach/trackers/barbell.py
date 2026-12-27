@@ -24,6 +24,10 @@ from .shaft import height_at
 WORK_SIDE = 960  # detection runs on frames downscaled to this long side
 MAX_CANDIDATES = 8
 MISS_COST = 1.2
+CIRCLE_SIZES = (0.6, 1.6)  # smallest and largest plate looked for, over what the lifter's height leads one to expect
+PLATE_SIZES = (0.5, 2.3)  # the same for the learned detector, see priors_from_pose
+PAIR_SHARE = 0.5  # two plate tracks replace a single one only if they cover at least this share of its frames
+LINE_AGREES = 0.9  # share of the frames with a plate in which the shaft line has to pass where the plates put the bar
 PLATE_SEPARATION_M = 1.36  # centre to centre of the innermost plates on an Olympic bar
 BAR_LENGTH_M = 2.2  # men's bar, tip to tip; the women's is 2.01
 _ANGLES = np.linspace(0, 2 * np.pi, 64, endpoint=False)
@@ -62,8 +66,21 @@ def stature_px(pose: PoseTrack) -> float:
     return float(np.percentile(h, 90)) / 0.96  # ankle joint sits ~4% of stature above the floor
 
 
-def priors_from_pose(pose: PoseTrack, assumed_stature_m: float = 1.70) -> list[Prior]:
-    r_exp = 0.225 / assumed_stature_m * stature_px(pose)
+def expected_radius(pose: PoseTrack, assumed_stature_m: float = 1.70) -> float:
+    """Radius in pixels of a full-size plate as far from the camera as the lifter is, from their height in the image."""
+    return 0.225 / assumed_stature_m * stature_px(pose)
+
+
+def priors_from_pose(pose: PoseTrack, assumed_stature_m: float = 1.70, sizes: tuple[float, float] = CIRCLE_SIZES) -> list[Prior]:
+    """What to look for in each frame. `sizes` is the range of radii, relative to the expected one.
+
+    The plates are 0.7 m to either side of the lifter. Filmed side-on from 1.5 to 2 m, as in a crowded
+    gym, the nearer one looks 1.5 to 1.9 times the size it would beside them, and more if the lifter is shorter
+    than assumed. The farther one looks 0.7 times, and an iron plate can be two thirds of the size of a bumper. That
+    is the range of PLATE_SIZES (lower still, and the rings inside a bumper pass for plates). Ellipses fitted to edges need the narrower CIRCLE_SIZES, because every round
+    thing in the room is a candidate there; the learned detector has already said that what it found is a plate.
+    """
+    r_exp = expected_radius(pose, assumed_stature_m)
     wrists = [pose.point(f"{s}_wrist") for s in "lr"]
     filled = [fill_gaps(w, max_gap=15) for w in wrists]
     with warnings.catch_warnings():
@@ -75,7 +92,7 @@ def priors_from_pose(pose: PoseTrack, assumed_stature_m: float = 1.70) -> list[P
         hands = hands[np.isfinite(hands).all(axis=1)]
         if not len(hands) and np.isfinite(grip[i]).all():
             hands = grip[i][None]
-        out.append(Prior(0.6 * r_exp, 1.6 * r_exp, hands if len(hands) else None, r_exp,
+        out.append(Prior(sizes[0] * r_exp, sizes[1] * r_exp, hands if len(hands) else None, r_exp,
                          grip[i] if np.isfinite(grip[i]).all() else None))
     return out
 
@@ -415,13 +432,14 @@ def _slow_offset(plate_xy: np.ndarray, grip: np.ndarray, half: int) -> np.ndarra
     return fill_gaps(out)
 
 
-def _hands_per_plate(plate_xy: np.ndarray, grip: np.ndarray, r: float, limits=(0.7, 1.4)) -> float | None:
+def _hands_per_plate(plate_xy: np.ndarray, grip: np.ndarray, r: float, limits=(0.5, 1.4)) -> float | None:
     """How far the hands travel in the image for each pixel a lone plate travels: 1 from side-on.
 
     Off side-on the plate is nearer the lens than the hands, or farther, and moves more, or less.
     With one plate there is no second size to compare, so this is read from the lift itself, as
     the slope of hand height against plate height. None unless the bar travelled far enough and
-    the two moved together closely enough for the slope to mean something.
+    the two moved together closely enough for the slope to mean something. The limits go with the
+    sizes a plate may have: one that is nearly twice as large as it would be beside the hands gives about 0.5.
     """
     ok = np.isfinite(plate_xy).all(axis=1) & np.isfinite(grip).all(axis=1)
     if ok.sum() < 30 or not np.isfinite(r):
@@ -506,7 +524,9 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
     if len(plates) == 1:
         ratio = _hands_per_plate(plates[0].xy_px, grip, r)
         sized = ratio is not None
-        r *= ratio or 1.0  # the plate's size, at the depth of the hands
+        # The plate's size, at the depth of the hands. When that depth cannot be told the plate stays at its own: its
+        # path measured in plate radii is the same either way, and only where the wrists stand in for it does it matter.
+        r *= ratio or 1.0
         gain = [ratio or 1.0]
     elif len(plates) == 2 and np.isfinite(radii).all():
         # How much further off the far plate is can also be read from the lift: it travels that much
@@ -536,20 +556,26 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
             seen = np.isfinite(at).all(axis=1)
             from_middle.append(_slow_offset(at, middle, half=int(2.0 * fps)))
             est[i, seen] = (at - from_middle[i])[seen]
+    elif len(plates) == 1:
+        # A plate is bolted to the bar and a wrist keypoint is a guess, worst of all from the side, where the plate
+        # hides the hands. So the path is the plate's, and the hands only say, once for the whole clip,
+        # how far along the bar from the plate they hold it. Where the plate is seen they need not be.
+        seen = np.isfinite(scaled[0]).all(axis=1)
+        held = seen & np.isfinite(grip).all(axis=1)
+        if held.sum() >= 5:
+            est[0, seen] = scaled[0][seen] - np.median((scaled[0] - grip)[held], axis=0)
     else:
-        sized = sized and len(plates) == 1
-        # Once the plate is at the scale of the hands its offset from them is fixed, so it is taken
-        # over the whole clip and a spell of misplaced wrists does not drag the bar with it. If
-        # the scale could not be found, the offset still changes with height and has to be local.
-        half = n if sized else max(3, int(0.5 * fps))
+        sized = False
+        # Which of the two is on the bar is not known, so neither is followed for long: the offset from the hands
+        # is local, and the hands carry the slow part of the movement.
         for i, at in enumerate(scaled):
             seen = np.isfinite(at).all(axis=1) & np.isfinite(grip).all(axis=1)
             if seen.sum() < 5:
                 continue
-            slow = _slow_offset(np.where(seen[:, None], at, np.nan), grip, half=half)
-            if not sized:  # perspective changes it with height up the picture, not across: there a slower one keeps the
-                #            wrists' wandering out of the forward travel
-                slow[:, 0] = _slow_offset(np.where(seen[:, None], at, np.nan), grip, half=int(4 * fps))[:, 0]
+            slow = _slow_offset(np.where(seen[:, None], at, np.nan), grip, half=max(3, int(0.5 * fps)))
+            # Perspective changes it with height up the picture, not across: there a slower one keeps the wrists'
+            # wandering out of the forward travel.
+            slow[:, 0] = _slow_offset(np.where(seen[:, None], at, np.nan), grip, half=int(4 * fps))[:, 0]
             est[i, seen] = at[seen] - slow[seen]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -575,7 +601,10 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
     fill = ~known & np.isfinite(steady).all(axis=1)
     correction = xy - steady
     correction[~known] = np.nan
-    correction = fill_gaps(correction, max_gap=int(1.5 * fps)) if known.any() else correction
+    # One plate at its own depth is further from the hands the further the bar has gone, so dropping the correction would
+    # move the bar by a good part of a plate at the start of every long gap: there it is carried all the way across.
+    longest = None if len(plates) == 1 and not sized else int(1.5 * fps)
+    correction = fill_gaps(correction, max_gap=longest) if known.any() else correction
     correction = np.where(np.isfinite(correction), correction, 0.0)
     xy[fill], conf[fill] = steady[fill] + correction[fill], carried_conf
     shaft = plates[0].shaft_px
@@ -595,8 +624,14 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
         bias = np.where(known[:, None], xy - on_line, np.nan)
         bias = fill_gaps(_median_filter(bias, half=int(fps))) if np.isfinite(bias).any() else bias
         bias = np.where(np.isfinite(bias), bias, 0.0)
-        use = ~known & np.isfinite(on_line).all(axis=1) & (np.linalg.norm(on_line - about, axis=1) < 5 * r)
-        xy[use], conf[use] = (on_line + bias)[use], SHAFT_CONF
+        # A line on the safety bars of a rack stays where it is while the plates go up and down, so whether the lines
+        # of this clip are the bar's shows in the frames that have a plate as well. If they are not, or that cannot
+        # be told, they are left alone: a wrong line is worse than none.
+        checked = known & np.isfinite(on_line).all(axis=1)
+        agree = np.linalg.norm((xy - on_line - bias)[checked], axis=1) < 0.6 * r
+        if checked.sum() >= 10 and agree.mean() >= LINE_AGREES:
+            use = ~known & np.isfinite(on_line).all(axis=1) & (np.linalg.norm(on_line - about, axis=1) < 5 * r)
+            xy[use], conf[use] = (on_line + bias)[use], SHAFT_CONF
     aspect = float(np.nanmean(aspects)) if aspects else 1.0
     if len(plates) == 2 and np.isfinite(r):
         # Two plates side by side in the image means the bar is seen end-on to some degree:
@@ -680,7 +715,7 @@ def track_plates(
     detector=None,
 ) -> list[BarTrack]:
     """The plate tracks before they are fused with the hands: one, or two when both plates are followed."""
-    priors = priors_from_pose(pose) if pose is not None else None
+    priors = priors_from_pose(pose, sizes=PLATE_SIZES if detector else CIRCLE_SIZES) if pose is not None else None
     cands, used, lines = [], [], []
     find_shaft = getattr(detector, "shaft", None)
     for i, frame in enumerate(frames):
@@ -728,10 +763,25 @@ def track_plates(
         lo, hi = np.percentile(track.xy_px[seen], [5, 95], axis=0)
         return bool(np.max(hi - lo) > 0.5 * r)
 
-    whole = _link_refined(cands, used)
-    halves = [_link_refined(side(sign), used) for sign in (-1, 1)]
+    def follow(seen: list[np.ndarray]) -> BarTrack:
+        """The best track through these candidates. Small plates on a rack are within the range of sizes too, and a track
+        that starts on them stays with them, so a track of an unusual size has to be longer than any of the usual size."""
+        usual = [c[(c[:, 2] >= CIRCLE_SIZES[0] * p.r_expected) & (c[:, 2] <= CIRCLE_SIZES[1] * p.r_expected)] if len(c) else c
+                 for c, p in zip(seen, used)]
+        tracks = [_link_refined(usual, used)]
+        if sum(map(len, usual)) < sum(map(len, seen)):
+            tracks.append(_link_refined(seen, used))
+        return max(tracks, key=lambda t: (travels(t), int((t.conf > 0.5).sum())))
+
+    whole = follow(cands)
+    halves = [follow(side(sign)) for sign in (-1, 1)]
     halves = [h for h in halves if (h.conf > 0.5).mean() >= 0.08 and travels(h)]
-    plates = halves if len(halves) == 2 or (halves and (halves[0].conf > 0.5).sum() > (whole.conf > 0.5).sum()) else [whole]
+    # Two tracks are better than one only if they are the bar's two plates, and then one of them is the plate the single
+    # track found. Filmed side-on the near plate is in front of the hands, on neither side of them: what
+    # is found to the left and right is then something else, seen now and then.
+    covered = np.any([h.conf > 0.5 for h in halves], axis=0).sum() if halves else 0
+    alone = (whole.conf > 0.5).sum()
+    plates = halves if (len(halves) == 2 and covered >= PAIR_SHARE * alone) or covered > alone else [whole]
     return with_shaft([t for t in plates if travels(t)] or plates)
 
 

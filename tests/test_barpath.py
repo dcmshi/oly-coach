@@ -229,6 +229,18 @@ def test_consistency_across_reps():
     assert analyse(synth.repeat_from_floor(one, 2), FPS, lift="snatch").analysis.consistency == {}
 
 
+def test_consistency_says_what_was_compared():
+    one = synth.clean_and_jerk()
+    both = analyse(synth.repeat_from_floor(one, 3), FPS, lift="clean_and_jerk").analysis
+    assert both.consistency["of"] == "cleans" and any(n.startswith("Bar path across the 3 cleans: ") for n in both.notes)
+    cleans = analyse(synth.repeat_from_floor(synth.clean(), 3), FPS, lift="clean").analysis
+    assert cleans.consistency["of"] == "reps" and any(n.startswith("Bar path across the 3 reps: ") for n in cleans.notes)
+    first, *rest = both.reps  # one clean and three jerks
+    jerks = [first, *(replace(r, events={n: f for n, f in r.events.items() if n.startswith("jerk")}) for r in rest)]
+    k = analyse(synth.repeat_from_floor(one, 3), FPS, lift="clean_and_jerk").bar
+    assert barpath.consistency(jerks, [k] * 3)["of"] == "jerks"
+
+
 @pytest.mark.parametrize("near, facing", VIEWS)
 def test_squat_drift_over_the_feet(near, facing):
     bar = synth.squats(reps=3, drift=0.10)

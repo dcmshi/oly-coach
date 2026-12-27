@@ -11,9 +11,12 @@ const FILE_NAMES = { "keyframes.jpg": "Key frames", "bar_path.png": "Bar path pl
 // Where metres come from in this clip.
 function scale({ scale: s }) {
   const mm = (v) => `${v.toFixed(2)} mm per pixel`;
-  if (s.from === "height") {
+  if (s.from !== "plate") {
     const off = s.plate_mm_per_px ? Math.round(100 * (s.plate_mm_per_px / s.mm_per_px - 1)) : 0;
-    return `Distances and speeds are scaled from the height given, ${s.stature_m.toFixed(2)} m: ${mm(s.mm_per_px)}.`
+    const moved = s.standing_mm_per_px ? 100 * (s.mm_per_px / s.standing_mm_per_px - 1) : 0;
+    return `Distances and speeds are scaled from the height given, ${s.stature_m.toFixed(2)} m: ${mm(s.mm_per_px)}`
+      + (s.from === "height_at_lift" ? " where the lifts are done" + (Math.abs(moved) >= 0.5 ? `, ${Math.abs(moved).toFixed(0)}% ${moved < 0 ? "less" : "more"} than where the height was read.` : ", the same as where the height was read.")
+        : ` where the lifter stands${s.why ? `. It was not moved to where the lifts are done, because ${s.why}` : ""}.`)
       + (s.plate_mm_per_px ? ` The 450 mm plate alone would give ${mm(s.plate_mm_per_px)}, ${off ? `so ${Math.abs(off)}% ${off < 0 ? "shorter and slower" : "longer and faster"}` : "the same"}.` : "");
   }
   return `Distances and speeds are scaled from the 450 mm plate: ${mm(s.mm_per_px)}.`
@@ -28,7 +31,7 @@ function notes(clip) {
   const one = (n) => (n.title
     ? h("details", { class: `note level-${n.level}${n.calm ? " calm" : ""}`, open: n.level === 0 }, h("summary", null, n.title), h("p", null, n.text), n === doubted ? h("p", null, scale(clip)) : null)
     : h("p", { class: "note" }, n.text));
-  if (!doubted) quiet.unshift({ level: 2, title: clip.scale.from === "height" ? "Scaled from the lifter's height" : "Scaled from the plate's size", text: scale(clip) });
+  if (!doubted) quiet.unshift({ level: 2, title: clip.scale.from !== "plate" ? "Scaled from the lifter's height" : "Scaled from the plate's size", text: scale(clip) });
   return [loud.length ? h("section", { class: "trust", "aria-label": "What not to trust" }, loud.map(one)) : null,
     quiet.length ? h("section", { class: "about-clip" }, h("h3", null, "About this clip"), quiet.map(one)) : null];
 }
@@ -66,12 +69,12 @@ function metricsTable(clip) {
       rows(title, keys)))));
 }
 
-// How alike the reps' paths are. It takes three of a kind.
+// How alike the reps' paths are. It takes three of a kind. In a clean and jerk it is of the cleans or of the jerks.
 function alike({ consistency: c, lift }) {
   const given = ["path_spread_m", "catch_spread_m"].filter((k) => Number.isFinite(c[k]));
   if (!given.length) return null;
   const say = (k) => value(metric(k), c[k], true), up = Math.round(100 * c.path_spread_max_height_m);
-  return h("div", { class: "alike" }, h("h3", null, `Bar path across ${Math.round(c.reps)} reps`),
+  return h("div", { class: "alike" }, h("h3", null, `Bar path across ${Math.round(c.reps)} ${c.of ?? "reps"}`),
     h("p", null, given.map((k) => h("span", null, h("b", { class: "num" }, `±${say(k)}`), k === "path_spread_m" ? " at the same height" : lift.endsWith("squat") ? " at the bottom" : lift === "push_press" ? " at the top" : " at the catch"))),
     h("p", { class: "quiet" }, "Standard deviation, forward and back.", Number.isFinite(c.path_spread_max_m) ? ` Widest ${Math.abs(up)} cm ${lift.endsWith("squat") ? "below" : "above"} the start, ±${say("path_spread_max_m")}.` : "",
       " About 1 cm of it is the measurement; there is no published norm."));

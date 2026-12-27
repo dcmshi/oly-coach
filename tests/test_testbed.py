@@ -580,6 +580,45 @@ def test_check_truth_scores_runs_by_what_was_real_and_what_was_missed(tmp_path, 
     assert "  a:" not in text
 
 
+def test_compare_runs_says_what_changed_between_two_runs_of_the_same_clips(tmp_path, capsys):
+    cmp = load("compare_runs")
+
+    def rep(i, peak, speed, codes):
+        return {"index": i, "events": {"liftoff": 10, "peak_height": peak, "catch": None}, "failed": False,
+                "metrics": {"peak_velocity_mps": speed}, "findings": [{"code": c} for c in codes]}  # fmt: skip
+
+    runs = {
+        "one": {"day/a": {"lift": "snatch", "scale_source": "plate", "m_per_px": 0.002,
+                          "reps": [rep(1, 50, 2.0, ["bar_sweep"]), rep(2, 150, 2.1, [])]},
+                "day/b": {"lift": "jerk", "scale_source": "height", "m_per_px": 0.002, "reps": [rep(1, 40, 1.5, [])]},
+                "day/c": {"lift": "snatch", "reps": []}},
+        "two": {"day/a": {"lift": "snatch", "scale_source": "height", "m_per_px": 0.0021,
+                          "reps": [rep(1, 50, 2.5, ["early_arm_bend"]), rep(2, 158, 2.1, [])]},
+                "day/b": {"lift": "jerk", "scale_source": "height", "m_per_px": 0.002,
+                          "reps": [rep(1, 40, 1.5, []), rep(2, 90, 1.4, [])]}},
+    }  # fmt: skip
+    for name, clips in runs.items():
+        for run, a in clips.items():
+            (tmp_path / name / run).mkdir(parents=True)
+            (tmp_path / name / run / "analysis.json").write_text(json.dumps(a), encoding="utf-8")
+
+    c = cmp.compare(cmp.load(tmp_path / "one"), cmp.load(tmp_path / "two"))
+    assert [r["run"] for r in c["clips"]] == ["day/a", "day/b"] and c["missing_b"] == ["day/c"]
+    assert [(r["run"], r["rep"]) for r in c["reps"]] == [("day/a", 1), ("day/a", 2)]  # b's rep count differs: not matched
+    assert c["reps"][1]["shifts"] == {"liftoff": 0, "peak_height": 8}  # an event one side lacks is left out
+    assert dict(c["only_a"]) == {"bar_sweep": 1} and dict(c["only_b"]) == {"early_arm_bend": 1}
+
+    assert cmp.main([str(tmp_path / "one"), str(tmp_path / "two"), "--json", str(tmp_path / "out.json")]) == 0
+    text = capsys.readouterr().out
+    assert "2 clips in both, 1 only in the first" in text
+    assert "rep count differs: 1" in text and "  day/b: 1 -> 2" in text
+    assert "scale source differs: 1" in text and "  day/a: plate -> height" in text
+    assert "events: 4, moved at all 1, by more than 3 frames 1, largest 8" in text
+    assert "  day/a rep 1: 2.00 -> 2.50 m/s" in text and "  day/a rep 2: peak_height +8" in text
+    assert len(json.loads((tmp_path / "out.json").read_text(encoding="utf-8"))["reps"]) == 2
+    assert cmp.main([str(tmp_path / "one"), str(tmp_path / "nothing")]) == 1
+
+
 # ------------------------------------------------------------------ metric scale against gravity and the lifter's height
 
 
@@ -658,3 +697,51 @@ def test_check_scale_compares_floor_to_overhead_travel_with_what_the_height_allo
     assert check.reach(got | {"lift": "back_squat"}, y, height) == []
     y[90] = np.nan
     assert check.reach(got, y, height) == []
+
+
+def test_check_scale_compares_the_lockout_height_with_a_tape_measure(tmp_path, capsys):
+    """A bar held at 1.95 m: the plate's scale reads 10% small, the standing height's 4%, the one in use is right."""
+    check = load("check_scale")
+    fps, scale, tape = 30.0, 0.002, 1.95
+    n = 240
+    y = np.full(n, 0.225)
+    y[30:60] = np.linspace(0.225, 1.90, 30)
+    y[60:90] = 1.90  # the rep ends where the bar first stops, before the lifter is all the way up
+    y[90:100] = np.linspace(1.90, tape, 10)
+    y[100:115] = tape
+    y[115:] = tape + 0.10  # and then a step towards the camera, which lifts the bar in the picture
+    below = np.full(n, 480.0)
+    below[115:] *= 1.08
+    rep = {"start": 30, "end": 70, "events": {"liftoff": 29, "recovery_end": 70}}
+    got = {"lift": "snatch", "fps": fps, "m_per_px": scale, "scale_source": "height_at_lift", "plate_m_per_px": 0.9 * scale,
+           "height_m_per_px": 0.96 * scale, "reps": [rep, rep | {"failed": True}, {"start": 30, "end": 60, "events": {"liftoff": 29}}]}
+    assert check.lockouts(got, y / scale, below) == pytest.approx([(tape - 0.225) / scale])
+    assert check.lockouts(got, y / scale) == pytest.approx([(tape + 0.10 - 0.225) / scale])  # no feet to go by
+    assert check.lockouts(got, y / scale, np.where(np.arange(n) > 60, 1.2, 1.0) * 480.0) == []  # never held where it was lifted
+    shaky = y / scale + 15 * (np.arange(n) % 2) * (np.arange(n) > 60)
+    assert check.lockouts(got, shaky, below) == []  # nor held still
+    assert check.lockouts(got | {"lift": "jerk"}, y / scale, below) == []  # not from the floor
+
+    assert check.scales({"m_per_px": 0.003}) == {"plate": 0.003}
+    assert check.scales({"m_per_px": 0.003, "scale_source": "height", "plate_m_per_px": 0.002}) == {"plate": 0.002, "height": 0.003}
+    assert list(check.scales(got)) == ["plate", "height", "height_at_lift"]
+
+    from oly_coach.types import KEYPOINTS, KP
+
+    run = tmp_path / "a"
+    run.mkdir()
+    (run / "analysis.json").write_text(json.dumps(got | {"stature_m": 1.75, "stature_source": "given"}), encoding="utf-8")
+    (run / "camera.json").write_text(json.dumps({"camera": {"width": 1080, "height": 1920, "roll": 0.0, "pitch": 0.0, "focal": 1650.0}}), encoding="utf-8")
+    pose = np.zeros((n, len(KEYPOINTS), 2))
+    for side in "lr":
+        pose[:, KP[f"{side}_ankle"], 1] = 960 + below
+    np.savez(run / "tracks.npz", bar_xy=np.stack([np.zeros(n), -y / scale], axis=1), bar_conf=np.ones(n), pose_xy=pose, pose_conf=np.ones(pose.shape[:2]))
+    assert check.main([str(tmp_path), "--snatch-lockout-cm", "195"]) == 0
+    text = capsys.readouterr().out
+    assert "snatch, 195.0 cm by the tape, 1 of 1 lockouts used" in text
+    assert "height_at_lift   195.0 cm" in text and "ratio 1.000, error +0.0 cm, scale off by +0.0%" in text
+    assert "plate            177.8 cm" in text and "ratio 0.912, error -17.2 cm, scale off by -10.0%" in text
+    assert f"{run}: plate 0.912 (-17.2 cm), height 0.965 (-6.9 cm), height_at_lift 1.000 (+0.0 cm), n=1" in text
+    assert "tape" not in (check.main([str(tmp_path)]), capsys.readouterr().out)[1]  # only when asked
+    with pytest.raises(SystemExit):
+        check.main([str(tmp_path), "--jerk-lockout-cm", "2.05"])  # metres
