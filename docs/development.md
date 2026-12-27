@@ -145,10 +145,12 @@ Steps:
    - `message`: what was measured and what to do about it, with the number in it.
    - `threshold`: the reference range and the cut-off used, as text.
    - `source`: one of the constants at the top of the file (`CUNANAN`, `NAGAO`, `GRABE`, `TILLAAR`,
-     `CONVENTION`, `IPF`), or a new constant. Use `CONVENTION` when there is no published threshold. Do
+     `CONVENTION`, `PARALLEL`), or a new constant. Use `CONVENTION` when there is no published threshold. Do
      not cite a paper for a number it does not contain.
-3. If the rule depends on horizontal bar or foot travel, add its code to the `HORIZONTAL` set. Those
-   findings are removed when the camera is not side-on.
+3. If the rule depends on horizontal bar or foot travel, measure from `k.fwd`, not `k.x`, and add its code
+   to the `HORIZONTAL` set. Those findings are removed when the camera is not side-on, unless the code is also in
+   `OBLIQUE`, with its threshold and the largest margin it is still worth making at, and in `UNSURE`, with the
+   words for a value too close to call.
 4. If the rule converts keypoint distances to metres, multiply by the `body_scale` argument, not by the
    plate scale. `body_scale` honours `--height-cm`.
 5. Pose may be missing (`--no-pose`), and keypoints may be NaN. Body rules go inside the

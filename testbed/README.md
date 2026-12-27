@@ -153,6 +153,42 @@ and the extra reps by lift type, and one line per clip that is off. The number o
 is taken as the reps marked real plus the ones marked missed, so the file keeps its value after
 the analysis changes. Rerun it after any change to tracking or segmentation.
 
+## Choosing the review model
+
+`--review` asks a vision model to check a keyframe sheet. To choose the model you need sheets whose
+true answer is known, some of them wrong. `review_bench.py` makes them from finished runs that are
+right (check that with `check_truth.py` first): for each clip it picks, the correct sheet and one or
+two with a planted error.
+
+```
+uv run python testbed/review_bench.py runs/session --videos path/to/session --out runs/review_bench
+uv run python testbed/compare_reviewers.py runs/review_bench --truth runs/review_bench/truth.json \
+    --models anthropic/claude-sonnet-5.6 google/gemini-4-neon --limit 10 --budget 8 --parallel 4
+```
+
+| variant | what is wrong on the sheet |
+|---|---|
+| `correct` | nothing; an objection is a false alarm |
+| `missed` | one real rep taken out |
+| `invented` | a rep added where nothing is lifted: walking, setting up, an empty platform |
+| `wrong_lift` | another lift type declared (a front squat called a back squat, a push press a jerk) |
+| `shifted` | one rep with its events squeezed into its first part, so the catch shows the bar at the hips |
+
+- **Look at the sheets before you use them.** Leave out with `--drop` what a careful person could not
+  judge, and "correct" clips whose events are off. The same arguments always give the same sheets.
+- Clip ids are neutral. `sources.json` in the output says which run each one is, and is not sent.
+- Keep the output out of git: it holds frames of you.
+- `compare_reviewers.py` **sends the sheets to OpenRouter** and costs money. Start with `--limit 10`
+  to see what a model costs per sheet. `--budget` stops asking when the saved answers have cost that
+  many dollars. Answers are saved, so a rerun only asks for what is missing.
+- `--label NAME` keeps a second set of answers, for comparing two versions of the prompt.
+- `--fresh-from OLD/sources.json` (on `review_bench.py`) builds a benchmark from clips the old one did not
+  use. After changing the prompt to fix mistakes seen on one set, check it on another.
+
+The first table is about whole sheets; the second says how often each kind of planted error was named
+(the right rep, or the right question), and what the false alarms were about. "Any but events" leaves
+out complaints about event frames alone, which is the question people disagree on most.
+
 ## What the bar's shaft adds
 
 For runs tracked with a plate model that has a shaft map

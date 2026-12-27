@@ -195,7 +195,7 @@ def test_run_end_to_end_on_a_synthetic_clip(run_py, clips, tmp_path, capsys):
     assert squat["plate_visible"] > 0.9 and squat["plate_visible_in_reps"] > 0.9
     assert squat["frames"] > 50 and squat["fps"] == pytest.approx(30.0, abs=0.01)
     assert sorted(p.name for p in Path(squat["out"]).iterdir()) == [
-        "analysis.json", "bar_path.png", "keyframes.jpg", "report.md", "run.log", "source.json", "testbed.json", "tracks.npz"]
+        "analysis.json", "bar_path.png", "camera.json", "keyframes.jpg", "report.md", "run.log", "source.json", "testbed.json", "tracks.npz"]
     assert "## Rep 1" in (Path(squat["out"]) / "run.log").read_text(encoding="utf-8")
 
     # expected a snatch: the lift is scored on the blind detection, the reps with the clip analysed as a snatch
@@ -288,6 +288,197 @@ def test_compare_reviewers_end_to_end_with_a_fake_api(compare_py, tmp_path, monk
 
     monkeypatch.delenv(review.KEY_ENV)
     assert compare_py.main(argv, post=post) == 1
+
+
+def test_compare_reviewers_says_which_planted_errors_were_named(compare_py):
+    from .test_review import AGREES, OBJECTS
+
+    def said(verdict, **truth):
+        return compare_py.named(verdict, {"lift": "clean", "real": [True, True], "missed": 0} | truth)
+
+    assert said(OBJECTS) is None and said(OBJECTS, kind="correct") is None  # nothing planted
+    assert said(OBJECTS, kind="missed") and not said(AGREES, kind="missed")
+    assert said(OBJECTS, kind="wrong_lift") and not said(AGREES, kind="wrong_lift")
+    assert said(OBJECTS, kind="invented", rep=1) and not said(OBJECTS, kind="invented", rep=2)  # it objected to another rep
+    assert said(OBJECTS, kind="shifted", rep=2) and not said(AGREES, kind="shifted", rep=2)
+    assert said(AGREES, kind="shifted", rep=7) is False  # it left the rep out of its answer
+
+    rows = [{"score": {"all": False, "lift": True, "reps": True, "missed": True}, "analysis_wrong": False, "flagged": True,
+             "review": AGREES | {"reps": [AGREES["reps"][0] | {"events_ok": False}]}, "named": None, "kind": "correct",
+             "usage": {"cost": 0.02}, "seconds": 4.0},
+            {"score": {"all": True, "lift": True, "reps": True, "missed": True}, "analysis_wrong": True, "flagged": True,
+             "review": OBJECTS, "named": True, "kind": "missed", "usage": {"cost": 0.04}, "seconds": 8.0},
+            {"error": "not in the expected shape", "usage": {"cost": 0.03}, "seconds": 90.0}]
+    s = compare_py.summarise(rows)
+    assert s["false_alarms"] == 1.0 and s["false_alarms_facts"] == 0.0 and s["false_alarms_by"]["events"] == 1.0
+    assert s["named"] == {"missed": [1, 1]} and s["failed"] == 1
+    assert s["cost_per_sheet_usd"] == pytest.approx(0.03) and s["median_seconds"] == 6.0  # a failure costs, but its time says nothing
+
+
+def test_a_real_rep_under_a_wrong_lift_type_may_be_called_either_way(compare_py):
+    from .test_review import AGREES, ANALYSIS
+
+    neither = AGREES | {"lift_agrees": False, "reps": [r | {"real": False} for r in AGREES["reps"]]}
+    assert compare_py.score(neither, ANALYSIS, {"lift": "snatch", "real": [True, True], "missed": 0})["all"]
+    assert not compare_py.score(neither, ANALYSIS, {"lift": "clean", "real": [True, True], "missed": 0})["reps"]
+
+
+def test_compare_reviewers_keeps_to_a_budget_and_reads_the_key_file(compare_py, tmp_path, monkeypatch, capsys):
+    from oly_coach import review
+
+    from .test_review import AGREES, ANALYSIS, answer
+
+    for i in range(5):
+        (tmp_path / f"run{i}").mkdir()
+        (tmp_path / f"run{i}" / "keyframes.jpg").write_bytes(b"jpeg")
+        (tmp_path / f"run{i}" / "analysis.json").write_text(json.dumps(ANALYSIS), encoding="utf-8")
+    monkeypatch.delenv(review.KEY_ENV, raising=False)
+    env = tmp_path / "key.env"
+    env.write_text(f"{review.KEY_ENV}=sk-from-file\n", encoding="utf-8")
+    monkeypatch.setattr(review, "ENV_FILE", str(env))
+    keys = []
+
+    def post(url, headers, body):
+        keys.append(headers["Authorization"])
+        good = len(keys) != 2
+        return answer(AGREES if good else {"summary": "no verdict"}, usage={"prompt_tokens": 1, "completion_tokens": 1, "cost": 1.0})
+
+    argv = [str(tmp_path), "--models", "a/model", "--budget", "3.5"]
+    assert compare_py.main([*argv, "--limit", "1"], post=post) == 0
+    assert keys == ["Bearer sk-from-file"]
+    assert compare_py.main(argv, post=post) == 0
+    text = capsys.readouterr().out
+    # 1 kept, then 2 more: a fourth could have gone over. The unusable answer counts, as it was paid for
+    assert len(keys) == 3 and "run4: not asked, the budget is used up" in text and "have cost $3.00 so far" in text
+    assert compare_py.main([*argv, "--label", "v2", "--budget", "9"], post=post) == 0  # another prompt, answers kept apart
+    assert len(keys) == 8 and (tmp_path / "reviewers" / "a_model-v2" / "run4.json").exists()
+    assert "sk-from-file" not in text + capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ sheets with planted errors
+
+
+@pytest.fixture(scope="module")
+def bench_py():
+    return load("review_bench")
+
+
+PULL = {"liftoff": 100, "peak_velocity": 125, "peak_height": 135, "catch": 150, "recovery_end": 180}
+JERK = {"jerk_dip_start": 250, "jerk_dip_bottom": 262, "jerk_peak_velocity": 270, "jerk_peak_height": 280, "jerk_catch": 286,
+        "jerk_end": 300}
+
+
+def rep(index, events, by=0):
+    events = {k: v + by for k, v in events.items()}
+    return {"index": index, "start": min(events.values()), "end": max(events.values()), "events": events}
+
+
+def test_shifted_events_stay_in_order_and_land_on_the_wrong_part_of_the_lift(bench_py):
+    import random
+
+    def shift(events):
+        reps, index = bench_py.shifted([rep(1, events)], random.Random(0))
+        assert index == 1 and reps[0]["end"] == max(reps[0]["events"].values())
+        assert list(reps[0]["events"].values()) == sorted(reps[0]["events"].values())
+        return reps[0]["events"]
+
+    assert shift(PULL)["catch"] == PULL["peak_velocity"]  # the bar at the hips
+    assert shift(JERK)["jerk_catch"] == JERK["jerk_dip_bottom"]
+    assert shift({"descent_start": 10, "bottom": 40, "peak_velocity": 60, "ascent_end": 70})["bottom"] == 20
+    both = shift(PULL | JERK)
+    assert both["catch"] == PULL["peak_velocity"] and {k: both[k] for k in JERK} == JERK  # the jerk after the clean is left alone
+
+
+def test_wrong_lift_gives_a_clean_and_jerk_the_events_of_a_snatch(bench_py):
+    reps = [rep(1, PULL), rep(2, PULL | JERK, by=300)]
+    called, got = bench_py.wrong_lift("clean_and_jerk", reps)
+    assert called == "snatch" and all(list(r["events"]) == list(PULL) for r in got) and got[1]["end"] == PULL["recovery_end"] + 300
+    assert bench_py.wrong_lift("clean_and_jerk", [*reps, rep(3, JERK, by=600)]) is None  # a lone jerk is no snatch
+    assert bench_py.wrong_lift("push_press", [rep(1, JERK)]) == ("jerk", [rep(1, JERK)])
+    assert set(bench_py.CALLED) == set(bench_py.LIFTS)
+
+
+def test_missed_and_invented_reps_keep_the_truth_straight(bench_py):
+    import random
+
+    y = np.zeros(900)
+    reps = [rep(1, PULL, by=100), rep(2, PULL, by=500)]
+    for r in reps:
+        y[r["start"]: r["end"] + 60] = 1.0  # up, held, and down again two seconds later
+        y[r["start"]] = 0.0
+    for seed in range(20):
+        lift, got, truth = bench_py.plant("missed", "clean", reps, y, 30.0, random.Random(seed))
+        assert lift == "clean" and [r["index"] for r in got] == [1] and truth["real"] == [True] and truth["missed"] == 1
+        lift, got, truth = bench_py.plant("invented", "clean", reps, y, 30.0, random.Random(seed))
+        fake = got[truth["rep"] - 1]
+        assert [r["index"] for r in got] == [1, 2, 3] and truth["real"].count(False) == 1 and truth["missed"] == 0
+        assert truth["real"][truth["rep"] - 1] is False and y[fake["start"]: fake["end"] + 1].max() == 0.0  # nothing is lifted there
+        assert list(fake["events"]) == list(PULL) and fake["start"] == fake["events"]["liftoff"]
+    assert bench_py.missed(reps[:1], random.Random(0)) is None  # it would leave nothing to compare with
+    assert bench_py.invented(reps, y[:700], 30.0, random.Random(0)) is not None
+    assert bench_py.invented([rep(1, PULL)], y[:200], 30.0, random.Random(0)) is None  # no idle stretch long enough
+
+
+def test_pick_spreads_the_clips_over_the_lifts(bench_py):
+    runs = {f"snatch {i}": "snatch" for i in range(10)} | {"clean 1": "clean", "jerk 1": "jerk", "jerk 2": "jerk"}
+    got = bench_py.pick(runs, 7)
+    assert len(got) == len(set(got)) == 7 and {"clean 1", "jerk 1", "jerk 2"} <= set(got)
+    assert len(bench_py.pick(runs, 99)) == 13
+
+
+def test_review_bench_end_to_end_on_a_synthetic_session(bench_py, compare_py, tmp_path, monkeypatch, capsys):
+    from oly_coach import review
+    from oly_coach.analysis import analyse
+    from oly_coach.types import BarTrack
+
+    from . import synth
+    from .test_review import AGREES, answer
+
+    centres = synth.squat_centres(reps=3)
+    centres = np.vstack([np.repeat(centres[:1], 120, axis=0), centres])
+    bar = BarTrack(centres, np.full(len(centres), 40.0), np.ones(len(centres)))
+    found = analyse(bar, 30.0, lift="back_squat").analysis
+    assert len(found.reps) == 3
+    videos, runs, out = tmp_path / "videos", tmp_path / "runs", tmp_path / "bench"
+    (videos / "day 1").mkdir(parents=True)
+    synth.write_video(videos / "day 1" / "secret name.mp4", centres)
+    for name in ("day 1/secret name", "day 1/no video"):
+        (runs / name).mkdir(parents=True)
+        np.savez(runs / name / "tracks.npz", bar_xy=centres, bar_r=bar.radius_px, bar_conf=bar.conf)
+        (runs / name / "analysis.json").write_text(json.dumps(
+            {"lift": "back_squat", "fps": 30.0, "notes": ["From the file name: back squat, set 1.", "Camera is about 40° off side-on.",
+                                                          "Lift type from the pose classifier: back squat (0.99)."],
+             "reps": [{"index": r.index, "start": r.start, "end": r.end, "events": r.events, "metrics": {}} for r in found.reps]}),
+            encoding="utf-8")
+    before = sorted(p.name for p in runs.rglob("*"))
+    argv = [str(runs), "--videos", str(videos), "--out", str(out), "--clips", "1", "--planted", "4"]
+    assert bench_py.main([*argv, "--drop", "c01/shifted"]) == 0
+    truth = json.loads((out / "truth.json").read_text(encoding="utf-8"))
+    assert set(truth) == {"c01/correct", "c01/missed", "c01/invented", "c01/wrong_lift"}
+    assert json.loads((out / "sources.json").read_text(encoding="utf-8")) == {"c01": "day 1/secret name"}
+    assert sorted(p.name for p in runs.rglob("*")) == before  # the runs are only read
+    counts = {}
+    for name in truth:
+        sheet, analysis = review.load_run(out / name)
+        assert sheet[:2] == b"\xff\xd8" and analysis["notes"] == ["Camera is about 40° off side-on."]
+        assert "secret" not in json.dumps(analysis)
+        assert len(truth[name]["real"]) == len(analysis["reps"])
+        counts[name.split("/")[1]] = (analysis["lift"], len(analysis["reps"]))
+    assert counts == {"correct": ("back_squat", 3), "missed": ("back_squat", 2), "invented": ("back_squat", 4), "wrong_lift": ("front_squat", 3)}
+    assert "4 sheets" in capsys.readouterr().out
+    assert bench_py.main(argv) == 1 and "already holds a benchmark" in capsys.readouterr().out
+
+    # a reviewer that agrees with everything names nothing and raises no alarm
+    monkeypatch.setenv(review.KEY_ENV, "sk-test")
+    assert compare_py.main([str(out), "--truth", str(out / "truth.json"), "--models", "lazy/model", "--parallel", "3"],
+                           post=lambda *_: answer(AGREES | {"lift_seen": "back squat"})) == 0
+    s = json.loads((out / "reviewers" / "summary.json").read_text(encoding="utf-8"))["lazy/model"]
+    assert s["runs"] == 4 and s["named"] == {"invented": [0, 1], "missed": [0, 1], "wrong_lift": [0, 1]}
+    assert s["caught"] == 0.0 and s["false_alarms"] == 0.0 and s["lift_named"] == 1.0
+
+    assert bench_py.main([str(tmp_path / "videos"), "--videos", str(videos), "--out", str(tmp_path / "none")]) == 1
+    argv[4] = str(tmp_path / "second")
+    assert bench_py.main([*argv, "--fresh-from", str(out / "sources.json")]) == 1  # the only clip was in the first benchmark
 
 
 # ------------------------------------------------------------------ angles against mocap

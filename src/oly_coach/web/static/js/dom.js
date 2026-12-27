@@ -27,6 +27,10 @@ const ICONS = {
   loop: () => [s("path", { d: "M3 9.500V7a2.500 2.500 0 0 1 2.500-2.500H13M10.500 2 13 4.500 10.500 7M13 6.500V9a2.500 2.500 0 0 1-2.500 2.500H3M5.500 14 3 11.500 5.500 9" })],
   light: () => [s("circle", { cx: 8, cy: 8, r: 3 }), s("path", { d: "M8 1.500v1M8 13.500v1M1.500 8h1M13.500 8h1M3.400 3.400l.7.7M11.900 11.900l.7.7M12.600 3.400l-.7.7M4.100 11.900l-.7.7" })],
   dark: () => [s("path", { d: "M13 9.700A5.500 5.500 0 0 1 6.300 3 5.500 5.500 0 1 0 13 9.700z" })],
+  larger: () => [s("path", { d: "M9.500 2.500h4v4M13.500 2.500 9 7M6.500 13.500h-4v-4M2.500 13.500 7 9" })],
+  pen: () => [s("path", { d: "M10.500 3 13 5.500 5.500 13H3v-2.500z" })],
+  again: () => [s("path", { d: "M13 8a5 5 0 1 1-1.500-3.500M13 2.500v3h-3" })],
+  add: () => [s("path", { d: "M8 3v10M3 8h10" })],
   keys: () => [s("rect", { x: 1.5, y: 4, width: 13, height: 8.5, rx: 1.5 }), s("path", { d: "M4 6.800h.01M6.700 6.800h.01M9.300 6.800h.01M12 6.800h.01M5 9.800h6" })],
 };
 export const icon = (name) => s("svg", { viewBox: "0 0 16 16", "aria-hidden": "true" }, ICONS[name]());
@@ -50,6 +54,16 @@ export const hideTip = () => { if (tip) tip.hidden = true; };
 
 export const themeColours = () => {
   const css = getComputedStyle(document.documentElement);
-  return Object.fromEntries(["ink", "ink-2", "ink-3", "line", "line-strong", "panel", "raised", "stage", "stage-line", "red", "by-plate", "by-shaft", "by-hands"]
-    .map((n) => [n.replace(/-(\w)/g, (_, c) => c.toUpperCase()), css.getPropertyValue(`--${n}`).trim()]));
+  return Object.fromEntries([["font", css.getPropertyValue("--f-text")], ...["ink", "ink-2", "ink-3", "line", "line-strong", "panel", "raised", "stage", "stage-line", "accent", "fault", "by-plate", "by-shaft", "by-hands"]
+    .map((n) => [n.replace(/-(\w)/g, (_, c) => c.toUpperCase()), css.getPropertyValue(`--${n}`).trim()])]);
 };
+
+// Round numbers between two values, about so many of them, for an axis.
+export function ticks(low, high, about = 4) {
+  const rough = (high - low) / about || 1;
+  const power = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * power).find((v) => v >= rough);
+  const out = [];
+  for (let v = Math.ceil(low / step - 1e-9) * step; v <= high + 1e-9 * step; v += step) out.push(Math.abs(v) < step * 1e-6 ? 0 : v);
+  return out;
+}

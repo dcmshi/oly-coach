@@ -34,6 +34,8 @@ flowchart TD
 | Plate candidates, linking, fusion | `trackers/barbell.py` |
 | Learned plate detector | `trackers/plates.py` |
 | Scale, bar kinematics, joint angles | `kinematics.py` |
+| The camera's tilt | `camera.py` |
+| Forward and backward bar travel from an oblique camera | `barpath.py` |
 | Gap filling, despiking, smoothing | `signal.py` |
 | Reps, events, lift classification | `segment.py` |
 | Learned lift classifier (experimental) | `liftclass.py` |
@@ -167,6 +169,13 @@ sides give a track, both are used. Otherwise the single best track is used.
 
 `fuse_with_hands` combines the plate tracks with the wrists:
 
+- With two plates, the bar's sleeve is first taken out of the boxes (`without_sleeve`). Off side-on the
+  sleeve sticks out past the nearer plate, and the detector now and then includes it: in nearly every
+  frame near the floor, in few overhead. That put the plate's centre 35 to 60 px too far out low down and
+  not higher up, which read as 3 to 6 cm of travel in every pull, forward with the camera in front of the
+  lifter and backward with it behind. The plate's inner edge is not touched
+  by it, so the centre is taken from there and the plate's own width (the 20th percentile over the clip).
+  A farther plate that reads narrower than usual is half hidden by the lifter; there the outer edge counts.
 - Each plate is first brought to the scale of the middle of the bar, where the hands are. A plate
   nearer the lens than the hands travels further across the image than they do, and a farther one
   less, in proportion to its size in the image. Without this step the near plate ran ahead of the bar
@@ -189,7 +198,9 @@ sides give a track, both are used. Otherwise the single best track is used.
   behind; anchored to them, the bar showed at shoulder height under a bar that was overhead.
 - With one plate, the bar is the scaled plate minus its offset from the grip (midpoint of the
   wrists). When the scale was found, that offset is fixed, so it is the median over the whole clip.
-  When it was not, the offset changes with height and is median-filtered over about a second.
+  When it was not, the offset up the picture changes with height and is median-filtered over about a
+  second; across the picture it does not, and is filtered over eight, so that the path does not take on the
+  wrists' wandering.
 - With two plates the two estimates are averaged.
 - Frames with a plate carry the detector's confidence. Frames without one are filled in two ways, both
   with confidence 0.35:
@@ -214,7 +225,7 @@ sides give a track, both are used. Otherwise the single best track is used.
   and each plate's place about it, allowing for the nearer half looking longer (`_bar_ends`). They are
   only drawn, not measured from.
 - The view aspect is the mean of the plates' median short/long axis ratios. With two plates it is
-  also estimated from their separation, and the smaller value is used. See
+  also estimated from their separation, and with one from its distance to the hands. The smaller value is used. See
   [section 3](#3-metric-scale-and-view-angle).
 
 The result is a `BarTrack`: position, radius, confidence and aspect per frame. After fusion the radius
@@ -248,7 +259,9 @@ there are none). Where those aspect values come from depends on the track:
 2. Gaps are interpolated linearly and the ends are held. Frames filled this way are marked invalid.
 3. A Hampel filter replaces isolated spikes with the local median.
 4. Pixels become metres. x is forward (the way the lifter faces), y is up, and the origin is the first
-   valid frame. Horizontal travel is divided by the view aspect to undo foreshortening.
+   valid frame. Horizontal travel is divided by the view aspect to undo foreshortening. This `x` is what the
+   overlays draw. What is measured is `fwd`: the same travel with the camera's tilt and perspective taken
+   out as well ([section 5](#5-forward-and-backward-travel)). Without a camera tilt the two are equal.
 5. Position is low-pass filtered with a 4th-order zero-lag Butterworth at 6 Hz (a 2nd-order filter run
    forwards and backwards, with the cut-off corrected for the two passes). Velocity and acceleration
    are central differences of the filtered position. This is the filter the weightlifting bar-path
@@ -268,7 +281,120 @@ a 3D body model's joints (see [3D body pass](usage.md#3d-body-pass)). Otherwise:
 computes knee, hip, elbow and ankle angles (180° is straight) and torso and shin lean from vertical
 (positive is forward).
 
-## 5. Rep segmentation and events
+## 5. Forward and backward travel
+
+`camera.py`, `barpath.py`, `kinematics._forward`
+
+### Geometry
+
+Take a level camera with focal length `f` in pixels. A point `X` to the right of its axis and `Z` in front of
+it is seen at `x = f X / Z` across the picture, whatever its height. The bar is level, its middle at `(X, Z)`,
+and the camera's axis is an angle `a` away from the bar's direction (`a = 0` is side-on). The lifter's forward
+direction is square to the bar: `±(cos a, ± sin a)` in `(X, Z)`. The first sign is the way they face in the
+picture, the second depends on which side of the picture the nearer plate is on. After going `s` forward from
+`(X0, Z0)` the middle of the bar is at
+
+```
+x / f = (X0 ± s cos a) / (Z0 ± s sin a)      so      s = Z0 (x - x0) / (± f cos a - (±) x sin a)
+```
+
+The first term is foreshortening. The second is perspective: going forward also brings the bar nearer the lens
+or takes it farther off, worth up to a tenth of `s` for a lifter a quarter of the way out from the middle of the
+picture. `Z0 / f` is the scale in metres per pixel at the lifter's depth, so the focal length itself only enters
+the second term.
+
+The middle of the bar comes from the two plates, each brought to the scale of the middle by its depth
+([above](#two-plates-and-fusion-with-the-hands)). Three things look like forward travel, or could:
+
+| what happens | what it does in the picture | how it is told apart |
+|---|---|---|
+| The bar turns about the vertical by `t` | One plate goes nearer, the other farther off. Their spacing goes from `sin a` to `sin (a + t)` of the bar's length; the middle stays where it is | It is not mistaken for travel, to first order. The spacing gives the turn |
+| The lifter and the bar shift sideways by `d`, along the bar | The middle moves by `d sin a`, the same as `d tan a` of forward travel. At 42° that is 0.9 of it | One bar position cannot say which it was. The feet can: see below |
+| The camera is rolled by `r` | Height `h` turns into `h tan r` across the picture, so `h tan r / cos a` of forward travel: 8 cm for 3° and 1.2 m at 42° | The roll is read from the room |
+
+**Roll.** `camera.from_video` takes the median of 15 frames, in which the lifter has gone, finds straight
+steep edges, and looks for the roll and pitch under which the most of their length is vertical. At least 12
+edges with a total length of one picture height have to agree within 1.2°, or nothing is said and the camera is
+taken as level. The result is kept in `camera.json`. On 90 clips it always found enough. Where the phone had been
+moved between two clips of one day, the change in roll agreed within 0.15° with the turn needed to lay one
+background over the other.
+
+**Shifting sideways.** The feet are on the floor, and a point on the floor is as far away as it is near the
+horizon in the picture: at depth `Z` it is `f c / Z` below it, for a camera `c` up. So where the middle of both feet
+(heels and big toes) is seen gives both parts of how they moved between lift-off and the catch. The part along
+the bar times `tan a` is taken off the bar's travel, spread over the time from peak bar speed, when the feet leave
+the floor, to the top of the pull or the catch, when they are down again. This assumes that the bar goes with the
+feet. Before that the feet are planted and nothing is taken off.
+
+**Viewing angle.** The plates' spacing gives the angle between the bar and the line of sight to it. With the
+camera's tilt known, the angle to the camera's axis follows from where in the picture the bar is
+(`kinematics._true_aspect`). In a gym laid out square, where the bar should be in line with the walls, the angle
+found from the plates was within 2° of that of the walls in eight of thirteen session and lift groups, and 4° from
+it in one. In the other four it was 6 to 10° larger. With heavy bars that is probably because the two stacks are thick,
+and their middles farther apart than the 1.36 m assumed. An angle 5° too large at 42° makes forward travel 9% too long.
+
+### How well it works
+
+Made-up lifts with a known path (`tests/synth.filmed`, `tests/test_barpath.py`), seen by a camera rolled by 2.5°,
+with plate and foot noise as measured in real tracks (3 px and 2.4 px), the sleeve in the near plate's box, the
+lifter landing 5 cm forward and 4 cm to one side, and the roll known to 0.3°:
+
+| angle off side-on | largest error without noise | rms error with noise | worst moment of a lift, median of 20 | margin stated at the catch |
+|---|---|---|---|---|
+| 0° | 0.2 cm | 0.6 cm | 0.8 cm | 1.7 cm |
+| 20° | 0.5 cm | 0.6 cm | 1.1 cm | 2.1 cm |
+| 40° | 0.6 cm | 0.9 cm | 1.6 cm | 3.4 cm |
+| 50° | 0.6 cm | 1.2 cm | 2.1 cm | 4.6 cm |
+| 55° | 0.7 cm | 1.3 cm | 2.4 cm | 5.4 cm |
+
+Without the roll, 2.5° of it puts the catch 5 cm off side-on and 8 cm off at 40°.
+
+There is no ground truth for real clips. What can be checked is whether the numbers follow the camera or the
+lifter. In 102 snatches and cleans by one lifter, filmed on five days from 37 to 45° off, sometimes from in front
+and sometimes from behind:
+
+| metric | spread within a day | spread between days (snatch) | correlation with the side filmed from |
+|---|---|---|---|
+| Sweep toward the lifter | 2.9 → 1.9 cm | 3.5 → 1.3 cm | +0.60 → +0.19 |
+| Forward swing | 3.2 → 2.4 cm | 3.8 → 1.5 cm | -0.67 → +0.22 |
+| Furthest forward of the start | 3.1 → 2.4 cm | 8.0 → 0.6 cm | -0.74 → +0.06 |
+| Catch against the start | 6.9 → 3.4 cm | 5.8 → 4.1 cm | -0.20 → +0.16 |
+| Feet, catch against lift-off | 3.5 → 2.9 cm | 6.9 → 1.5 cm | +0.66 → -0.02 |
+
+The first number is with the travel only divided by the view aspect, the second as it is now. The last column is 0 if a
+number does not depend on where the camera stood. The sweep still goes a little with the camera's roll (correlation
+0.38, before 0.48), which with five camera positions may be the lifter or a remainder of the roll.
+
+Two more checks on the same footage: in 33 front squats the bar moved 9 cm forward from standing to the bottom and the
+shoulders, which carry it, 7 cm. And by the end of the jerk the bar had turned to the lifter's left on both days there
+were jerks, though the nearer plate was the right one on the first day and the left one on the second: by 8° in 24
+reps, and by about 13° in the five of 13 reps of the second day where both plates were seen, at an angle too great to
+report it.
+
+### What is reported
+
+`barpath.horizontal` decides for the clip, `analysis._from_an_angle` per finding:
+
+- Up to 32° off side-on (view aspect 0.85): **measured**. Thresholds apply as they are.
+- From there to 50°, with both plates tracked and seen in at least 70% of the frames inside reps:
+  **approximate**. Each finding has a margin, two standard errors: the plates' centres (6 mm), the tilt left over
+  (0.3°, or 1.5° when the room did not show it) times the height travelled, and the sideways shift not accounted for
+  (1 cm, or 1.5 cm once the feet have moved), each as magnified by the angle. At 42° that is 2.5 cm low in the pull
+  and 3.5 cm at the catch. A value on the wrong side of its threshold by more than the margin is judged, with
+  the margin in the text. One within the margin becomes an `info` finding that says it is too close to call. If
+  the margin is wider than about the size of the thing measured, nothing is said.
+- Beyond 50°, or with one plate: **left out**. The made-up lifts would allow 55°, but in real squats filmed at 54°
+  and more the path has a bump of 3 to 6 cm at the same height in every rep, probably where the rack hides the
+  edge of a plate.
+
+Two things are not reported because they did not pass:
+
+- **Tilt of the bar** (one end higher). The farther plate also looks lower or higher through perspective, in
+  proportion to height, and a tilt that comes on as the bar goes up looks the same. In made-up lifts 5 cm of
+  tilt read as 1 cm.
+- **The trajectory type** off side-on. It turns on 1.5 cm either side of the start line, less than the margin.
+
+## 6. Rep segmentation and events
 
 `segment.py`
 
@@ -353,7 +479,7 @@ names. It has no drop, so its `jerk_catch` is normally the `jerk_peak_height` fr
 Events: `jerk_dip_start`, `jerk_dip_bottom`, `jerk_peak_velocity`, `jerk_peak_height`, `jerk_catch`,
 `jerk_end`.
 
-## 6. Lift classification
+## 7. Lift classification
 
 `segment.classify_lift`. Skipped when the lift comes from `--lift`, the file name or the learned
 classifier.
@@ -420,7 +546,7 @@ travel between floor, shoulders and overhead, hip depth, grip width).
 No model is shipped or published, and no accuracy has been reported for it. See
 [Training the lift classifier](training-lift-classifier.md).
 
-## 7. Analysis
+## 8. Analysis
 
 `analysis.analyse`
 
@@ -434,13 +560,16 @@ No model is shipped or published, and no accuracy has been reported for it. See
 6. Reliability: the share of in-rep frames with a detected plate (confidence above 0.5; bridged and
    wrist-following frames have 0.35 and do not count). Below 30% the run is marked `UNRELIABLE` and
    only `info` findings are kept. From 30% up to 70% a note is added.
-7. Oblique view: if the view aspect is below 0.85, findings that rely on horizontal travel (the
-   `HORIZONTAL` set) are removed, whatever their severity.
+7. The path of each rep for drawing, how far it leaves the vertical, and the spread between reps
+   (`_path`, `barpath.consistency`).
+8. Oblique view: if the view aspect is below 0.85, findings that rely on horizontal travel (the
+   `HORIZONTAL` set) are marked approximate, turned into "too close to call", or removed. See
+   [What is reported](#what-is-reported).
 
 Each finding carries a code, a severity, a message, the measured value, the threshold and the source.
 [Metrics and findings](metrics.md) lists them all.
 
-## 8. Outputs
+## 9. Outputs
 
 | output | module | notes |
 |---|---|---|
@@ -450,7 +579,7 @@ Each finding carries a code, a severity, a message, the measured value, the thre
 | `overlay.mp4` | `viz/overlay.py` | Frames are piped to the ffmpeg binary bundled with `imageio-ffmpeg` (H.264) |
 | `scene.rrd` | `viz/scene3d.py` | Only with `--cloud` |
 
-## 9. 3D scene
+## 10. 3D scene
 
 `viz/scene3d.log_scene`, `depth.py`
 

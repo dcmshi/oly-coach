@@ -12,6 +12,9 @@ footage. Three scripts in `training/` take you from a folder of videos to `model
 | 2. Auto-label | `training/autolabel.py` | `data/labels.json` (and `data/preview.jpg`) |
 | 3. Train and export | `training/train_plates.py` | `models/plates.onnx` (and `models/plates.pt`) |
 
+Two more, `training/track_labels.py` and `training/build_labels.py`, add footage from gyms the automatic
+labels cannot cope with. See [Footage from other gyms](#footage-from-other-gyms).
+
 Run every command from the repo root. The default paths are relative to it.
 
 ## Privacy
@@ -72,8 +75,12 @@ out whole clips, so you need several clips, not several frames of one.
 
 ## 2. Auto-label
 
-Labels come from Grounding DINO (`IDEA-Research/grounding-dino-base`), a zero-shot detector, prompted
-with `bumper plate. weight plate. barbell disc.`. The model is downloaded from Hugging Face on first use.
+Labels come from Grounding DINO (`IDEA-Research/grounding-dino-base`), a zero-shot detector. The model is
+downloaded from Hugging Face on first use. It is asked three things, one at a time: `weight plate.`,
+`round plate.` and `wheel.`, and the answers are pooled. Asked all at once, as an earlier version did, it
+tends to answer with one box round the whole barbell, which the filters below then throw away: frames with
+two plain plates against a white wall came out with no label, and in about one home frame in ten the
+nearest plate, the one being lifted, was missing.
 
 Look at a preview first:
 
@@ -95,22 +102,63 @@ python training/autolabel.py
 |---|---|---|
 | `--frames` | `data/frames` | Folder of frames |
 | `--out` | `data/labels.json` | Label file |
-| `--threshold` | `0.16` | Grounding DINO box score threshold. Raise it if the preview shows many false boxes, lower it if plates are missed |
+| `--threshold` | `0.2` | Grounding DINO box score threshold. Raise it if the preview shows many false boxes, lower it if plates are missed |
 | `--preview` | `0` | Label only this many frames and write `data/preview.jpg` instead of labels |
 
 Boxes are filtered before they are kept:
 
-- Height between 3% and 30% of the frame height, width above 8 pixels.
-- Width-to-height ratio between 0.2 and 1.25. A vertical disc never projects wider than it is tall.
+- Height between 3% and 45% of the frame's long side, width above 6 pixels. From side-on and close by a
+  plate is that large.
+- Width-to-height ratio between 0.1 (edge-on, from the front) and 1.25. A vertical disc never projects wider
+  than it is tall. A box over 30% of the long side has to be at least 0.6 as wide as tall, or it is a person.
+- A box that is a plate plus the end of the bar is dropped when the plate alone was found too.
 - Non-maximum suppression at IoU 0.5.
 - A box that swallows two or more other boxes is dropped: it was drawn round a whole stack.
 
-`data/labels.json` maps each frame name to a list of `[x0, y0, x1, y1, score]`.
+`data/labels.json` maps each frame name to a list of `[x0, y0, x1, y1, score]`. A score of exactly 0 marks a
+box nobody is sure of. Training leaves that part of the picture out: it counts neither as a plate nor as
+background. Use it for plates that are half hidden, or when correcting labels by hand.
 
 **These are pseudo-labels, and they are noisy.** Nobody has checked them. Expect missed plates, boxes
 on things that are not plates, and loose boxes. The trained detector inherits those errors. The preview
 is the only check the scripts offer; if you want better labels, correct `data/labels.json` by hand
 before training.
+
+## Footage from other gyms
+
+A detector trained in one gym finds the plates of that gym. Footage of other lifters, plates and camera angles
+is what fixes that, and it is also where zero-shot labels are worst: dark plates, plates seen exactly from the
+side or edge-on, blurred faces, racks full of round things. Two scripts keep the work of checking small.
+
+**Follow the bar's plates.** Draw one box round each plate of the bar in one frame of a clip, and
+[SAM 2](https://github.com/facebookresearch/sam2) follows it through the rest:
+
+```
+python training/track_labels.py prompts.json --videos path/to/clips --sam path/to/sam2 \
+    --checkpoint path/to/sam2.1_hiera_base_plus.pt --out data/mixed/tracks
+```
+
+`prompts.json` holds the boxes; the format is in the script's docstring. It needs a clone of the SAM 2
+repository, its checkpoint, and `hydra-core` and `iopath` in the environment. The box saved per frame is that
+of the plate without the sleeve, and frames in which the plate is partly hidden are marked.
+
+**Decide about everything else.** `build_labels.py` merges those tracks with zero-shot boxes and with your
+decisions about them, clip by clip rather than frame by frame:
+
+```
+python training/build_labels.py frames spec.json --videos path/to/clips   # saves frames to data/mixed/frames
+python training/autolabel.py --frames data/mixed/frames --out data/mixed/auto.json
+python training/build_labels.py labels spec.json                          # data/mixed/labels.json, shaft_labels.json
+```
+
+`spec.json` says, per clip, which recurring boxes are parked plates and which are not plates at all, and, per
+photo, which numbered boxes are plates. Whatever you say nothing about is written with score 0. The full format
+is in the docstring. Frames are picked spread over the heights the bar reached.
+
+Look at the result: a contact sheet of labelled frames per source shows at a glance what went wrong. And keep
+some clips out of all of this, by lifter and by gym, or there is nothing to judge the new model on.
+
+Check the licence of anything you did not film, and note where it came from.
 
 ## 3. Train
 
@@ -120,8 +168,12 @@ python training/train_plates.py --epochs 40
 
 | flag | default | meaning |
 |---|---|---|
-| `--frames` | `data/frames` | Folder of frames |
-| `--labels` | `data/labels.json` | Label file |
+| `--frames` | `data/frames` | Folder of frames, or several |
+| `--labels` | `data/labels.json` | Label file, one for each folder |
+| `--hold-out` | none | Clip tags (the first eight characters of a frame's file name) to leave out altogether |
+| `--val` | a random tenth of each folder | Clip tags to validate on |
+| `--paste` | `0.5` | Share of frames that get one to three plates cut from other frames pasted in |
+| `--keep-last` | off | Export the last epoch instead of the one with the best validation F1. Use it when only a few clips are left for validation: which epoch does best on three clips is mostly luck |
 | `--out` | `models/plates.onnx` | Exported model. The checkpoint is saved beside it as `.pt` |
 | `--epochs` | `40` | |
 | `--batch` | `8` | Batch size |
@@ -134,14 +186,21 @@ simple to run on DirectML.
 
 Details:
 
-- About one clip in ten is held out for validation, as whole clips.
-- Augmentation: random scale, crop, horizontal flip, hue, saturation and brightness changes, and
-  vertical motion blur. Hue is shifted freely so the detector learns the shape of a plate and not the
-  colour of yours.
-- The training canvas is 960 × 544 (height × width), sized for portrait phone video. Landscape frames
-  are scaled down to fit it.
-- Every fifth epoch, and the last, it prints validation precision, recall and F1 at IoU 0.5. The
-  checkpoint with the best F1 is kept and exported.
+- About one clip in ten of each folder is held out for validation, as whole clips.
+- Augmentation: random scale, crop, horizontal flip, hue, saturation and brightness changes, vertical
+  motion blur, and loss of resolution. Hue is shifted freely so the detector learns the shape of a plate and
+  not the colour of yours. In three frames out of ten the plates themselves are turned black, grey or steel.
+- In half of the frames, plates cut from other frames are pasted in, at any size and squeezed as if turned away,
+  some of them partly covered. There are always far fewer gyms than frames in the set, and this puts the plates of
+  each gym in front of the background of all the others.
+- Frames of one clip are near-copies, so frames are drawn at random with a weight that makes a clip count as the
+  square root of its number of frames.
+- Scale is relative to the one used for tracking, where the long side of any frame becomes 960 pixels, and
+  each batch is cropped to one of three shapes: 960 × 544, 736 × 736 or 544 × 960 (height × width). An
+  earlier version shrank square and landscape frames to fit a portrait canvas, so the detector never saw a
+  plate as large as a square clip shows it.
+- Every fifth epoch, and the last, it prints precision, recall and F1 at IoU 0.5 for each folder, on
+  frames prepared exactly as for tracking. The checkpoint with the best mean F1 is kept and exported.
 
 The validation numbers are measured **against the auto-labels**, not against ground truth. They tell
 you how well the network reproduces Grounding DINO's boxes, not how well it finds plates. Judge the
@@ -199,8 +258,8 @@ in a model from `train_shaft.py`.
 Optional. The plate detector can be taught to mark the bar's shaft as well, so that the bar can be
 placed in frames where no plate is detected without relying on the wrists alone.
 
-It needs no labelling. Where both plates of a bar are tracked, the shaft is the line between their
-centres, so clips you have already analysed supply the examples:
+Your own clips need no labelling for this. Where both plates of a bar are tracked, the shaft is the line
+between their centres, so clips you have already analysed supply the examples:
 
 ```
 uv run oly-coach batch path/to/videos --no-video              # if they are not analysed yet
@@ -212,26 +271,40 @@ Run the last two in the training environment. `shaft_frames.py` takes the folder
 folder of videos they came from (the same relative paths), and writes up to `--per-clip` frames
 (default 48) per clip, spread over the heights the bar reached.
 
+Clips filmed from the side never have two plates in view, so they supply no examples that way, and a model
+trained without any marks a line on them all the same: it has only been asked where the line is, never whether
+there is one. From the side the bar points at the camera and there is no line to find, so such frames are
+labelled `{"none": true}` and the map has to stay empty, whatever racks and safety bars are in view. The
+tracker then falls back to the wrists, which is right: a wrong line is worse than none. From the front the bar
+runs across the whole picture and is labelled as usual. `build_labels.py` writes both kinds to
+`shaft_labels.json`:
+
+```
+python training/train_shaft.py --data data/shaft data/mixed --label-name labels.json shaft_labels.json
+```
+
 `train_shaft.py` does not change the plate detector. It loads `models/plates.pt`, freezes it, and
 trains a second decoder on the same trunk that outputs one more map: per cell, whether the lifter's
 bar passes through it. The exported file gives the same plate outputs as `models/plates.onnx` and
 is picked up in preference to it. It prints, for clips held out of training, how often a line was
-found and how far the bar's true middle was from it, in plate radii.
+found, how far the bar's true middle was from it in plate radii, its error in degrees, and how often a line
+was found where there is none.
 
 | flag | default | meaning |
 |---|---|---|
-| `--data` | `data/shaft` | Folder written by `shaft_frames.py` |
+| `--data` | `data/shaft` | Folder written by `shaft_frames.py`, or several. Each is drawn from equally often, whatever its size |
+| `--label-name` | `labels.json` | Name of the label file in each folder |
 | `--plates` | `models/plates.pt` | Weights of the trained plate detector |
 | `--out` | `models/plates_shaft.onnx` | Exported model |
 | `--epochs`, `--batch`, `--lr` | 30, 8, 1e-3 | Training settings |
-| `--hold-out` | none | Clip tags (the first eight characters of a frame's file name) to keep out of training, in addition to a random tenth of the clips |
+| `--hold-out` | none | Clip tags to leave out altogether, on top of the random tenth of the clips used for validation |
 
 A clip analysed with another model file is tracked again when you next run it, pose included. To
 bring a whole session up to date and keep the pose, use `oly-coach batch ... --update-tracks`, which
 can be stopped and started again.
 `testbed/check_shaft.py` then measures what the shaft adds (see the test bed README).
 
-Limits: the labels are only as good as the plate tracks, and they all come from frames in which both
+Limits: the labels are only as good as the plate tracks, and those of your own clips all come from frames in which both
 plates were detected, which are not the frames the shaft is needed for. Vertical blur is added in
 training to narrow that gap. Bars other than the lifter's are not marked in the labels, so the model
 learns to leave them alone, as far as the footage shows any.

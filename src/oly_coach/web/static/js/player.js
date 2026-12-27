@@ -1,6 +1,7 @@
 // The clip's one clock. The video drives it when there is one; otherwise a timer does, so that the charts
 // and the 3D view still play. Listeners: "frame" is where the cursor is, "drawn" is the frame the video
-// is really showing (it lags while seeking), "state" is anything about playing, speed or looping.
+// is really showing (it lags while seeking), "state" is anything about playing, speed or looping, and "hover"
+// is the frame the pointer is on in the charts or the bar path, or null.
 
 export const RATES = [0.1, 0.25, 0.5, 1];
 
@@ -17,7 +18,7 @@ export class Player {
     this.pending = false; // a seek is under way
     this.wanted = null; // where to go when it is done
     this.drawn = -1;
-    this.listeners = { frame: [], drawn: [], state: [] };
+    this.listeners = { frame: [], drawn: [], state: [], hover: [] };
   }
 
   on(what, fn) { this.listeners[what].push(fn); return this; }
@@ -71,10 +72,11 @@ export class Player {
   }
 
   showing(i) {
+    if (!this.times && !this.playing && !this.pending) i = this.frame; // until the frames' own times are known, the place asked for is a better guess
     if (i !== this.drawn) { this.drawn = i; this.tell("drawn", i); }
-    if (!this.playing || this.pending) return;
-    if (this.loop && (i >= this.loop[1] || i < this.loop[0] - 2)) { this.seek(this.loop[0]); return; }
-    this.move(i);
+    if (this.pending) return; // on its way elsewhere: this is not a frame anyone asked for
+    if (this.playing && this.loop && (i >= this.loop[1] || i < this.loop[0] - 2)) { this.seek(this.loop[0]); return; }
+    this.move(i); // also when paused: the video may come to rest a frame or more after the last one it reported
   }
   move(i) {
     if (i === this.frame) return;

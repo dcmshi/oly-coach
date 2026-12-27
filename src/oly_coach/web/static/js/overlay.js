@@ -3,7 +3,7 @@
 import { BY, UNKNOWN } from "./api.js";
 
 // On footage these are brighter than in the charts, but they are the same three answers.
-const LOCATED = { plate: "#4dff8c", shaft: "#57b6ff", hands: "#ffc02e" };
+const LOCATED = { plate: "#5cff9a", shaft: "#2b7bff", hands: "#ff9ef2" };
 const HIDDEN = new Set([1, 2, 3, 4]); // eyes and ears: clutter at this size
 const SEEN = 0.3 * 255;
 

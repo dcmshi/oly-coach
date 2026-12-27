@@ -1,0 +1,78 @@
+/* Adding and labelling clips: the dialogs, the drop target, the queue on the sessions page. */
+
+.sheet-dialog { width: min(600px, 94vw); max-height: 92vh; overflow-y: auto; }
+.sheet-dialog h2 + .quiet { margin-top: 4px; overflow-wrap: anywhere; }
+.sheet-dialog h3 { font-size: 16px; }
+.sheet-dialog small { display: block; font-size: var(--t-xs); line-height: 1.5; color: var(--ink-3); }
+
+.about-form { display: grid; gap: 11px; margin-top: 16px; font-size: var(--t-s); }
+.about-form .row { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: center; gap: var(--s3); }
+.about-form .row > span:first-child { color: var(--ink-2); font-weight: 500; }
+.about-form .row > span:last-child { display: flex; gap: 6px; min-width: 0; }
+.about-form .row .input:not(.short, select) { width: 100%; }
+.about-form .row input[type="date"].input { width: 170px; }
+.about-form .pair { grid-template-columns: auto 1fr; gap: 28px; }
+.about-form .pair .row + .row { grid-template-columns: auto auto; justify-content: start; }
+
+dialog.analyse h2 { margin-bottom: 18px; }
+.pick { display: flex; align-items: center; justify-content: center; gap: var(--s3); padding: 22px; border: 1.5px dashed var(--line-strong); border-radius: var(--r-m); color: var(--ink-2); }
+.chosen { display: grid; gap: 4px; margin-top: var(--s3); }
+.chosen li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: var(--s3); min-height: 44px; padding: 5px 6px 5px 14px; border-radius: var(--r-s); background: var(--raised); }
+.chosen li > span:first-child { font-weight: 500; overflow-wrap: anywhere; }
+.chosen small { grid-row: 2; }
+.chosen .num { padding: 5px 8px; }
+.waiting { margin-top: var(--s4); }
+.waiting h3 { margin-bottom: 6px; font: 500 var(--t-s)/1.4 var(--f-text); letter-spacing: 0; color: var(--ink-2); }
+.waiting ul { max-height: 148px; overflow-y: auto; border-radius: var(--r-s); background: var(--stage); }
+.waiting button { display: flex; align-items: center; gap: var(--s2); width: 100%; padding: 7px 14px; text-align: left; font-size: var(--t-s); }
+.waiting button:hover { background: var(--hover); }
+.waiting button:focus-visible { outline-offset: -2px; }
+.waiting svg { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--ink-3); stroke-width: 1.6; stroke-linecap: round; }
+.waiting button > span { display: flex; flex: 1; justify-content: space-between; gap: var(--s3); min-width: 0; }
+.what { margin-top: 24px; }
+.what + h3 { margin-top: 24px; }
+
+.options { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: baseline; gap: 14px var(--s3); margin: 14px 0 18px; font-size: var(--t-s); }
+.options > label, .options > span { color: var(--ink-2); font-weight: 500; }
+.options input[type="number"] { width: 92px; }
+.options > label { white-space: nowrap; }
+.options input[type="number"] + small { margin-top: 5px; }
+.pass { display: grid; grid-template-columns: auto 1fr; gap: 9px; align-items: start; }
+.pass + .pass { margin-top: 10px; }
+.pass b { font-weight: 500; }
+.pass input { width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); }
+.pass input:disabled + label b { color: var(--ink-3); }
+.problem { margin: var(--s3) 0; padding: 10px 14px; font-size: var(--t-s); background: var(--fault-wash); border-radius: var(--r-s); }
+.ends { position: sticky; bottom: -28px; display: flex; gap: var(--s2); margin: 14px -28px -28px; padding: 14px 28px 24px; background: var(--panel); border-top: 1px solid var(--line); }
+
+.drop-cover { position: fixed; inset: 0; z-index: 30; display: grid; place-content: center; background: color-mix(in srgb, var(--floor) 90%, transparent); outline: 2px dashed var(--ink-3); outline-offset: -20px; pointer-events: none; }
+.drop-cover p { font: 600 34px/1.2 var(--f-text); letter-spacing: var(--ls-title); }
+
+/* queue ------------------------------------------------------------------- */
+
+.queue { margin-bottom: 30px; }
+.queue h2 { font-size: var(--t-day); padding-bottom: 12px; }
+.queue > ul { display: grid; gap: var(--tile-gap); }
+.job { display: grid; grid-template-columns: minmax(176px, 270px) minmax(0, 1fr) auto; align-items: center; gap: 20px; padding: 12px 14px 12px 18px; border-radius: var(--r-m); background: var(--panel); box-shadow: var(--lift); }
+.job h3 { font-size: 15px; overflow-wrap: anywhere; }
+.job-how { font-size: var(--t-s); color: var(--ink-2); }
+.job.failed .job-how p { color: var(--ink); overflow-wrap: anywhere; }
+.job.failed .light { margin-right: 7px; }
+.job-do { display: flex; gap: 2px; }
+.steps { display: flex; gap: 3px; margin: 3px 0 7px; }
+.steps span { position: relative; flex: 1; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.steps span:last-child { flex: .4; }
+.steps i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 3px; }
+.steps .busy::after { content: ""; position: absolute; inset: 0; background: var(--ink-3); opacity: .5; }
+@media (prefers-reduced-motion: no-preference) {
+  .steps i { transition: width .5s linear; }
+  .steps .busy::after { animation: busy 1.2s ease-in-out infinite alternate; }
+  @keyframes busy { from { opacity: .12; } to { opacity: .6; } }
+}
+.job details { margin-top: 6px; }
+.job summary { cursor: pointer; width: fit-content; }
+.job pre { max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 10px 12px; border-radius: var(--r-s); font: 12px/1.5 var(--f-code); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--stage); color: var(--ink); }
+
+.pill { background: var(--chip); }
+.pill.bad { background: var(--fault-wash); color: var(--ink); }
+@media (max-width: 860px) { .job { grid-template-columns: 1fr; gap: var(--s2); } .about-form .pair { grid-template-columns: 1fr; gap: 11px; } }

@@ -1,13 +1,11 @@
 // Transport, a strip of the whole clip with its reps, and the charts of bar height and speed, on one time axis.
 
 import { BY } from "./api.js";
-import { button, h, hideTip, icon, s, showTip } from "./dom.js";
+import { button, h, hideTip, icon, s, showTip, ticks } from "./dom.js";
 import { clock, event } from "./labels.js";
 import { RATES } from "./player.js";
-import { ticks } from "./trend.js";
 
 const LEFT = 38, RIGHT = 8;
-const FLAG_FONT = '600 12px Bahnschrift, "DIN Alternate", "Roboto Condensed", sans-serif';
 const ruler = document.createElement("canvas").getContext("2d");
 const HOW = { plate: "Plate seen", shaft: "On the shaft", hands: "By the hands" };
 
@@ -16,7 +14,7 @@ export class Timeline {
   constructor(tracks, clip, player, reps) {
     Object.assign(this, { t: tracks, clip, player, reps, whole: !clip.reps.length, width: 0 });
     this.build();
-    player.on("frame", () => this.cursor()).on("state", () => this.controls());
+    player.on("frame", () => this.cursor()).on("state", () => this.controls()).on("hover", (f) => this.hair(f));
   }
 
   build() {
@@ -153,7 +151,7 @@ export class Timeline {
   // Event names as flags on poles. Where names would run into each other they are stacked: the first half of the
   // bunch hangs left of its poles, going up, the second half right, going down. No pole then crosses a name.
   flags(rep, x) {
-    ruler.font = FLAG_FONT;
+    ruler.font = `600 12px ${getComputedStyle(document.documentElement).getPropertyValue("--f-text")}`;
     const events = Object.entries(rep.events).filter(([name]) => name !== "jerk_catch" || this.clip.lift !== "push_press").map(([name, frame]) => ({ name, frame, x: x(frame) })).sort((a, b) => a.x - b.x || a.frame - b.frame);
     for (const e of events) e.wide = ruler.measureText(event(e.name)).width + 11;
     let taken = 0; // how far right the names placed so far reach
@@ -234,14 +232,21 @@ export class Timeline {
     const f = Math.round(this.from + (e.clientX - box.left - LEFT) / (this.width - LEFT - RIGHT) * (this.to - this.from));
     if (f < this.from || f > this.to) { this.unhover(); return; }
     const [height, speed] = this.readouts;
-    for (const { hair } of this.readouts) { hair.setAttribute("x1", this.x(f)); hair.setAttribute("x2", this.x(f)); hair.setAttribute("visibility", "visible"); }
+    this.player.tell("hover", f);
     showTip(e.clientX, e.clientY, h("b", null, `${height.of(f).toFixed(0)} cm, ${speed.of(f).toFixed(2)} m/s`.replaceAll("-", "−")),
       `${clock(this.player.timeOf(f))}, frame ${f}`);
   }
 
   unhover() {
     hideTip();
-    for (const { hair } of this.readouts ?? []) hair.setAttribute("visibility", "hidden");
+    this.player.tell("hover", null);
+  }
+  hair(f) {
+    const inside = f !== null && f >= this.from && f <= this.to;
+    for (const { hair } of this.readouts ?? []) {
+      if (inside) { hair.setAttribute("x1", this.x(f)); hair.setAttribute("x2", this.x(f)); }
+      hair.setAttribute("visibility", inside ? "visible" : "hidden");
+    }
   }
 
   cursor(force = false) {

@@ -50,7 +50,7 @@ def rep_lines(r: RepAnalysis, metrics: bool = True) -> list[str]:
     """One rep's section of the report: its findings, most serious first, then its metrics."""
     lines = [f"## Rep {r.index}" + (" (failed attempt)" if r.failed else ""), ""]
     for f in sorted(r.findings, key=lambda f: ORDER[f.severity]):
-        ref = f" _(reference: {f.threshold}; {f.source})_" if f.threshold or f.source else ""
+        ref = f" _(reference: {'; '.join(filter(None, (f.threshold, f.source)))})_" if f.threshold or f.source else ""
         lines.append(f"- {ICON[f.severity]} **{f.severity}** — {f.message}{ref}")
     if metrics:
         lines += ["", "| metric | value |", "|---|---|"]

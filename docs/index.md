@@ -4,7 +4,7 @@
 |---|---|
 | [Getting started](getting-started.md) | From a fresh clone to a checked session, in order: install, film, analyse one clip, check the result, analyse a session, optional passes |
 | [Usage](usage.md) | Installing, the `analyze` and `batch` commands with every flag, how the lift type is chosen, the output files, file-name metadata, opening the 3D scene |
-| [Web UI](web-ui.md) | `oly-coach serve`: browsing sessions and clips in the browser, with video, 3D figure, charts and coaching in step |
+| [Web UI](web-ui.md) | `oly-coach serve`: analysing clips and going through sessions in the browser, with video, 3D figure, charts and coaching in step |
 | [Filming](filming.md) | How to film a lift so the analysis works, and what is lost at oblique camera angles |
 | [How it works](how-it-works.md) | The pipeline stage by stage, with the module that implements each stage |
 | [Metrics and findings](metrics.md) | Every metric key and finding code, with units, thresholds and sources |

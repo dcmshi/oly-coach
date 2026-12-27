@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import liftclass, report, segment, video
+from . import camera, liftclass, report, segment, video
 from .analysis import analyse
 from .meta import parse_name
 from .trackers.barbell import fuse
@@ -200,10 +200,11 @@ def analyze(args: argparse.Namespace) -> int:
         # Without one plate there is no scale and no bar path worth the name; say so instead of failing deeper down.
         raise NoPlate("no plate was found anywhere in this clip, so the bar could not be tracked or measured. "
                       "Check that full-size plates are in view; a front view, where the plates are edge-on, does not work.")
-    res = analyse(bar, meta.fps, pose, lift=lift, height_m=height)
+    tilt = camera.cached(src, out / "camera.json", redo=args.retrack)
+    res = analyse(bar, meta.fps, pose, lift=lift, height_m=height, camera=tilt)
     if guess and lift and not res.analysis.reps:
         # The classifier can be confidently wrong. If its lift is nowhere in the bar path, see what the rules find.
-        rules = analyse(bar, meta.fps, pose, lift=None, height_m=height)
+        rules = analyse(bar, meta.fps, pose, lift=None, height_m=height, camera=tilt)
         if rules.analysis.reps and rules.analysis.lift != lift:
             rules.analysis.notes.insert(0, f"The pose classifier read this as a {lift.replace('_', ' ')} ({guess[1]:.2f}), "
                                            "but no such lift was found in the bar path, so the lift type was guessed.")
@@ -212,13 +213,13 @@ def analyze(args: argparse.Namespace) -> int:
     pressed = bool(guess and lift == "jerk" and pose is not None and segment.pressed_out(pose, res.analysis.reps))
     if pressed:  # the classifier learnt both as one class; the knees after the drive tell them apart
         lift, source = "push_press", source + ", a push press by the knees"
-        res = analyse(bar, meta.fps, pose, lift=lift, height_m=height)
+        res = analyse(bar, meta.fps, pose, lift=lift, height_m=height, camera=tilt)
     body = None
     if getattr(args, "body3d", False):
         body = _body3d(src, out, res, pose, meta.fps, args.device, args.retrack)
         if body is not None:
             notes = res.analysis.notes[:1] if res.analysis.notes[:1] and res.analysis.notes[0].startswith("The pose classifier read") else []
-            res = analyse(bar, meta.fps, pose, lift=res.analysis.lift, height_m=height, body3d=body)
+            res = analyse(bar, meta.fps, pose, lift=res.analysis.lift, height_m=height, body3d=body, camera=tilt)
             res.analysis.notes[:0] = notes
     if guess and lift:
         if pressed:
@@ -230,6 +231,9 @@ def analyze(args: argparse.Namespace) -> int:
                                      "dedicated analysis for this exercise yet, so the lift type below was guessed.")
     if filled is not None:
         res.analysis.notes.append(filled[1].note())
+    if tilt is None and res.analysis.horizontal.get("quality") != "left_out":
+        res.analysis.notes.append("The room shows too few uprights to tell whether the camera was level, so it was taken to be. A phone "
+                                  "rolled by 2° moves the bar about 4 cm forward or back between the floor and overhead.")
     if clip.recognised:
         label = f"From the file name: {clip.exercise}" + (f", set {clip.set_number}" if clip.set_number else "")
         label += f", {clip.load_text} ({clip.load_kg:.1f} kg)." if clip.load_kg else "."
@@ -539,7 +543,7 @@ def _viewer_command(scene: Path) -> list[str]:
 
 
 def serve_cmd(args: argparse.Namespace) -> int:
-    """Browse finished runs in the web UI."""
+    """Browse finished runs, and start new ones, in the web UI."""
     from .web.server import serve
 
     return serve(args.folder, args.videos, args.port, args.open)
@@ -603,9 +607,9 @@ def main(argv: list[str] | None = None) -> int:
     v = sub.add_parser("view", help="open a run's viewer: clip, point cloud, body model and coaching side by side")
     v.add_argument("run", help="a run folder made with analyze --cloud, or a scene.rrd file")
     v.set_defaults(fn=view)
-    s = sub.add_parser("serve", help="browse finished runs in a web page on this machine: sessions, clips, charts, coaching")
-    s.add_argument("folder", help="a folder of runs (as written by batch), or a single run folder")
-    s.add_argument("--videos", help="where the clips are, for runs that do not record it: a folder laid out like the runs")
+    s = sub.add_parser("serve", help="browse finished runs in a web page on this machine, and analyse more clips from it")
+    s.add_argument("folder", nargs="?", default="runs", help="a folder of runs, as written by batch, or a single run folder (default runs)")
+    s.add_argument("--videos", help="a folder of clips, laid out like the runs: to analyse from the page, and for runs that do not record their video")
     s.add_argument("--port", type=int, help="port on 127.0.0.1 (default: the first free one from 8421)")
     s.add_argument("--open", action="store_true", help="open the page in the default browser")
     s.set_defaults(fn=serve_cmd)

@@ -205,6 +205,7 @@ Each analysed video gets a folder with these files:
 | `overlay.mp4` | The video with skeleton, plate and bar path drawn on it (not with `--no-video`) |
 | `scene.rrd` | The viewer recording (only with `--cloud`); open with `oly-coach view` |
 | `tracks.npz` | Cached pose and bar tracks |
+| `camera.json` | The camera's roll and pitch, read from the uprights in the room, or `null` if there were too few |
 
 `analyze` also prints the report to the console.
 
@@ -226,7 +227,10 @@ Lines starting with `>` are notes about the whole clip. Read them first:
 | `Ignored N movement(s) that looked like a lift ...` | A candidate rep was dropped because no plate was in view for it, or the lifter's feet were far from where they stand for the rest of the clip (walking to or past the camera) |
 | `The pose classifier reads this as a ...` | The classifier is confident the clip is an exercise with no analysis (`press`, which does not include the push press, or a pull). The lift type was then guessed by the rules |
 | `Detected lift: ...` | The lift type was guessed, with the reason |
-| `Camera is about N° off side-on ...` | The view is more than about 32° off side-on, judged from the plate's shape and, when both plates are tracked, from how far apart they appear. Horizontal bar and foot checks are left out. See [Filming](filming.md) |
+| `Filmed about N° off side-on ...` | The view is 32° to 50° off side-on, judged from the plate's shape and, when both plates are tracked, from how far apart they appear. Forward and backward bar travel is measured, with the margin the note gives. See [Filming](filming.md) |
+| `Camera is about N° off side-on ...` | The view is more than 50° off side-on, or oblique with too little to go on; the note says which. Horizontal bar and foot checks are left out |
+| `The room shows too few uprights ...` | Nothing in the background tells whether the camera was level, so forward and backward travel may be off by several centimetres at the top of a lift |
+| `Bar path across the N reps ...` | Three or more reps: how far their paths differ at the same height and at the catch. See [Metrics](metrics.md#across-the-reps-of-a-clip) |
 | `Scale check: ...` | The plate scale implies a lifter height outside 1.45-2.05 m. Either the camera is oblique (pass `--height-cm`), or the tracked ring is not a 450 mm plate |
 | `The bar reached the top edge of the frame during a lift ...` | Inside a rep the bar came within three quarters of a plate radius of the top of the picture, so the plates were cut off there. Lockout and catch height are not measured reliably. Move the camera back or lower |
 | `A plate was visible in N% of the frames inside lifts ...` | Between 30% and 70% of in-rep frames had a detected plate. The rest of the path follows the hands |
@@ -262,6 +266,13 @@ findings lists every metric for that rep. [Metrics and findings](metrics.md) exp
       "events": {"liftoff": 30, "peak_velocity": 78, ...},
       "metrics": {"peak_velocity_mps": 1.9, ...},
       "failed": false,         // true: an attempt that was not completed (missed lockout); not counted as a rep
+      "path": {                // the bar's path, for drawing reps over each other
+        "phases": ["liftoff", "peak_velocity", "peak_height", "catch", "recovery_end"],
+        "points_per_phase": 20,
+        "forward_m": [0.0, ...],   // from the start of the rep; + is away from the lifter
+        "height_m": [0.0, ...],    // above the start of the rep
+        "quality": "approximate"   // as in "horizontal" below
+      },
       "findings": [
         {"code": "pull_speed", "severity": "good", "message": "...", "value": 1.9,
          "unit": "m/s", "threshold": "...", "source": "...", "rep": 1}
@@ -269,6 +280,16 @@ findings lists every metric for that rep. [Metrics and findings](metrics.md) exp
     }
   ],
   "notes": ["..."],
+  "horizontal": {              // how far forward and backward distances can be trusted
+    "quality": "approximate",  // "measured" (near side-on), "approximate", or "left_out": do not show them as fact
+    "why": "",                 // the reason, when left out
+    "angle_deg": 42.0,         // camera off side-on
+    "camera_roll_deg": 1.2,    // null: not known, taken as level
+    "margin_low_m": 0.025,     // two standard errors after 0.5 m of bar travel ...
+    "margin_overhead_m": 0.035 // ... and at the catch, after 1.1 m
+  },
+  "consistency": {"reps": 3, "path_spread_m": 0.014, "path_spread_max_m": 0.021, "path_spread_max_height_m": 1.3,
+                  "catch_spread_m": 0.019},   // {} with fewer than three reps, or when left out
   "stature_m": 1.75,
   "stature_source": "given",   // "given" (--height-cm), "plate" (from the plate scale), or null
   "scale_source": "height",    // what m_per_px came from: "height" or "plate"
@@ -280,11 +301,18 @@ findings lists every metric for that rep. [Metrics and findings](metrics.md) exp
 
 The values above only illustrate the structure. Events are frame indices into the video.
 
+`path` has `points_per_phase` points for each phase, from one event in `phases` to the next, evenly spaced in time,
+and one more for the last event. Point `i * points_per_phase` is therefore event `i`, and the same index is the
+same moment of every rep. A squat has the phases `descent_start`, `bottom`, `ascent_end`; a jerk starts at
+`jerk_dip_start`; a clean and jerk has both sets of events in one path. Runs made by an older version have none of
+`path`, `horizontal` and `consistency`.
+
 ### `bar_path.png`
 
 Left panel: the bar path of each rep (up to eight), in centimetres from where that rep started. The
 dashed vertical line passes through the start. Negative x is toward the lifter, positive is away. The
-axes have equal scale.
+axes have equal scale. From an oblique camera the panel says how far off the horizontal positions may be, or that
+they are not reliable.
 
 Right panel: vertical bar speed over time, one coloured segment per rep. Nothing is drawn between reps.
 Events are labelled on the first rep only.

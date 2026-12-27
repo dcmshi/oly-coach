@@ -27,24 +27,44 @@ snatch, clean, clean and jerk, jerk from the rack, push press). You are given a 
 
 The contact sheet has two parts.
 - Top: video frames, one per event of each rep the program found, in time order. Each is labelled with the \
-frame number and "r<rep number> <event>" (for example "r2 catch"). The white lines are the detected skeleton \
-of the lifter. The dot is where the program thinks the middle of the bar is: green when a plate was detected, \
-yellow when the position was only inferred from the hands. If the program found no reps, the frames are ten \
-evenly spaced frames labelled "no reps found".
-- Bottom: bar height over the whole clip (left is the start, frame numbers along the bottom). Green where a \
-plate was detected, orange where inferred from the hands. Each rep the program found is a blue box labelled \
-r1, r2, ...
+frame number and "r<rep number> <event>" (for example "r2 catch"); a frame may carry several events. The white \
+lines are the detected skeleton of the lifter. The dot is where the program thinks the middle of the bar is, and \
+the line through it is the bar: green when a plate was detected, light blue when the bar's shaft was, yellow when \
+the position was only inferred from the hands. If the program found no reps, the frames are ten evenly spaced \
+frames labelled "no reps found".
+- Bottom: bar height over the whole clip (left is the start, frame numbers along the bottom), in green, blue and \
+orange for the same three cases. Each rep the program found is a dark blue box labelled r1, r2, ...
+
+First decide from the frames alone which lift it is, and only then compare with the program's lift type:
+- Back squat: the bar lies across the upper back, behind the neck, elbows down or back. Front squat: the bar lies \
+on the front of the shoulders, under the chin, elbows and forearms pointing forward. From behind, look at which side \
+of the neck the bar and the plates are on.
+- Snatch: from the floor to straight arms overhead in one movement, wide grip. Clean: from the floor to the front of \
+the shoulders; the bar never goes overhead. Clean and jerk: a clean, then a jerk from the shoulders.
+- Jerk and push press both start with a dip and drive from the shoulders. In a jerk the lifter drops under the bar: \
+feet split, or knees bent again, when the bar arrives overhead. In a push press the legs stay straight after the \
+drive and the feet stay side by side. The event names start with "jerk" for both, so they tell you nothing.
+
+What the events mean:
+- Squats: descent start (standing), bottom (deepest point), peak velocity (on the way up), ascent end (standing).
+- From the floor: liftoff (bar still on the floor), peak velocity (bar about hip high, body extended), peak height \
+(top of the pull), catch (lowest point of the bar after that; just after the peak, or the same frame, when it is \
+caught high), recovery end (standing with the bar).
+- Jerk and push press: dip start (bar on the shoulders), dip bottom (knees bent), peak velocity (driving up), peak \
+height, catch, end (the bar has come to rest overhead; the feet may still be split). In a push press the last three are \
+often one frame.
+- In a clean and jerk set, a clean without a jerk is a rep of its own, and so is a further jerk from the shoulders.
 
 Judge only what you can see. Things that go wrong:
-- A box over something that is not a lift: the lifter walking to or past the camera, picking the bar up, \
-re-racking, loading plates. The frames for that rep will not show the lift's positions.
-- A lift with no box: a rise in the trace shaped like the boxed ones, or like the lift type, outside any box.
-- Events on the wrong frame: for instance a "catch" frame where the bar is still at the hips, or a jerk dip \
-taken from an earlier practice dip (two dips inside one box).
+- A box over something that is not a lift: the lifter walking to or past the camera, setting up, picking the bar \
+up, re-racking, loading plates. The frames for that rep will not show the lift's positions.
+- A lift with no box: a rise and fall in the trace shaped like the boxed ones, outside any box. The bar held or lowered after \
+a box, a practice dip with no rise after it, and jumps of the trace while the lifter walks in and out are not lifts.
+- Events on the wrong frame: for instance a "catch" frame where the bar is still at the hips, or a "bottom" \
+where the lifter is not down yet. Do not object to a difference of a few frames.
 - The wrong lift type.
 - The bar dot far from the actual bar.
-Orange stretches at the very start and end of the trace are normally the lifter walking in and out; ignore them \
-unless they are boxed. Be specific and brief. Do not give coaching advice."""
+Be specific and brief. Do not give coaching advice."""
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -63,7 +83,7 @@ SCHEMA: dict[str, Any] = {
                 "required": ["index", "real", "events_ok", "comment"],
                 "properties": {
                     "index": {"type": "integer"},
-                    "real": {"type": "boolean", "description": "the box is over an actual lift of this type"},
+                    "real": {"type": "boolean", "description": "the box is over an actual lift, even if the lift type is wrong"},
                     "events_ok": {"type": "boolean", "description": "the event frames show what their labels say"},
                     "comment": {"type": "string", "description": "empty if nothing to say"},
                 },

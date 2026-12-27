@@ -12,6 +12,12 @@
     document.documentElement.dataset.theme = next;
     dispatchEvent(new Event("themechange"));
   };
+  // If the page's own scripts never get to run, say so: a blocked file leaves nothing else to see.
+  setTimeout(() => {
+    if (window.pageStarted) return;
+    const p = document.querySelector("#app .loading");
+    if (p) p.textContent = "The page's scripts did not start. If you use a content or ad blocker, allow it on this address (127.0.0.1), then reload.";
+  }, 8000);
   system.addEventListener("change", apply);
   apply();
 })();

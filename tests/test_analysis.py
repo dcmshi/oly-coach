@@ -405,7 +405,7 @@ def test_push_press_is_measured_like_a_jerk_but_not_judged_by_jerk_norms():
     as_jerk = analyse(bar, FPS, pose, lift="jerk").analysis.reps
     for r, j in zip(res.analysis.reps, as_jerk):
         assert codes(r) == dict.fromkeys(("press_dip", "press_dip_forward", "press_reversal", "press_drive"), "info")
-        assert all(f.source == analysis.NO_PRESS_NORM and f.threshold.startswith("jerk: ") for f in r.findings)
+        assert all(f.source == analysis.NO_PRESS_NORM and f.threshold.startswith("jerk: ") for f in r.findings if f.code != "path_deviation")
         assert codes(j)["jerk_dip_deep"] == "warn"
         assert r.metrics == {k: v for k, v in j.metrics.items() if k != "jerk_drop_to_catch_m"}  # nothing is dropped under
         assert r.events == j.events
@@ -632,12 +632,14 @@ def test_oblique_note_states_the_angle():
 
 
 def test_horizontal_set_only_names_real_codes():
-    """Every code in HORIZONTAL is one analysis.py can actually emit (guards against typos)."""
+    """Every code in HORIZONTAL is one analysis.py can actually emit (guards against typos), and so is every one
+    with a rule for oblique cameras."""
     import inspect
     import re
 
     emitted = set(re.findall(r'Finding\(\s*"(\w+)"', inspect.getsource(analysis)))
     assert emitted >= HORIZONTAL
+    assert analysis.OBLIQUE.keys() <= HORIZONTAL
 
 
 # ---------------------------------------------------- the UNRELIABLE gate
@@ -798,7 +800,7 @@ def test_rep_helpers_default_to_the_plate_scale(snatch_bar, snatch_pose):
     res = analyse(snatch_bar, FPS, snatch_pose, lift="snatch")
     rep = res.analysis.reps[0]
     m, _ = analysis._pull(rep.events, res.bar, res.angles, snatch_pose, "snatch")
-    assert m == pytest.approx(rep.metrics)
+    assert m == pytest.approx({k: v for k, v in rep.metrics.items() if not k.startswith("path_max")})
     m2, _ = analysis._pull(rep.events, res.bar, res.angles, snatch_pose, "snatch", body_scale=2 * res.bar.m_per_px)
     assert m2["foot_displacement_m"] == pytest.approx(2 * m["foot_displacement_m"], abs=1e-9)
 

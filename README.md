@@ -47,7 +47,7 @@ angles, are in [docs/filming.md](docs/filming.md).
 |---|---|
 | [Getting started](docs/getting-started.md) | From a fresh clone to a checked session, in order: install, film, analyse, check the result, batch, optional passes |
 | [Usage](docs/usage.md) | Install, `analyze` and `batch` with every flag, outputs, file-name metadata, opening the 3D scene |
-| [Web UI](docs/web-ui.md) | `oly-coach serve`: browse sessions and clips in the browser, with video, 3D figure, charts and coaching in step |
+| [Web UI](docs/web-ui.md) | `oly-coach serve`: analyse clips and go through sessions in the browser, with video, 3D figure, charts and coaching in step |
 | [Filming](docs/filming.md) | How to film a lift, and what degrades at oblique angles |
 | [How it works](docs/how-it-works.md) | The pipeline stage by stage |
 | [Metrics and findings](docs/metrics.md) | Every metric and finding, with thresholds and sources |
@@ -92,7 +92,7 @@ snatch (Thiele et al. 2024).
 
 - Snatch bar path, peak speed, drop to catch: Cunanan et al. 2020; Nagao et al. 2019
 - Jerk dip depth, braking time, drive speed: Grabe & Widule 1988 (old Soviet norms, treated as soft)
-- Squat sticking region: van den Tillaar et al. 2024; depth: IPF rule
+- Squat sticking region: van den Tillaar et al. 2024; depth: below parallel, hip crease under the top of the knee
 - Early arm bend, hips rising early, jumping forward, bar drift in the squat: coaching convention
 - Clean: no verified norms were found. The published bar-path and speed values are snatch values, so
   for a clean the same measurements are reported as observations, not judged
@@ -115,8 +115,10 @@ Bar path type (Cunanan types 1-3) is reported and never penalised: elite lifters
   not measured reliably. The report says so.
 - **Not yet tested on a true side-on clip**, which is the case the horizontal bar-path checks are
   designed for.
-- Off side-on (more than about 32°), the checks on horizontal bar and foot travel are left out of the
-  report. Joint angles are approximate there, and the checks built on them still run.
+- From about 32° to 50° off side-on, forward and backward bar travel is worked out from both plates and
+  reported with a margin of a few centimetres; beyond that, or with one plate, it is left out. How well it
+  does on real clips has only been checked for consistency on one lifter's footage, not against a measured
+  bar path. Joint angles are approximate there, and the checks built on them still run.
 - Static camera only. One lifter. Feedback thresholds have not been validated against coach ratings.
 - The 3D scene is monocular depth, not a reconstruction: good for seeing the lift in space, not for
   measuring from.

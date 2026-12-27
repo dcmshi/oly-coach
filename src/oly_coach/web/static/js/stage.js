@@ -1,12 +1,15 @@
-// The 3D panel. A small renderer on a 2D canvas: a figure of some twenty limbs needs no more, and it
-// works without a GPU. Three things can stand on the floor:
+// The panel beside the film. It shows one of:
 //   body    the 3D body model's joints, where the run has them
-//   flat    the 2D tracking stood upright: real in height and width, with no depth at all
+//   path    the bar's path from the side, to scale (path.js)
+//   flat    the 2D tracking stood upright: real in height and width, with no depth at all. In place of a body model
 //   cloud   points from a run's viewer recording
+// The figures are drawn by a small renderer on a 2D canvas: some twenty limbs need no more, and it works without a GPU.
 
 import { BY, UNKNOWN } from "./api.js";
 import { button, h, themeColours } from "./dom.js";
+import { openAnalyse } from "./newclip.js";
 import { thickness } from "./overlay.js";
+import { PathView, hasPath } from "./path.js";
 
 const SIZE = { shoulder: 0.05, elbow: 0.038, wrist: 0.028, hip: 0.075, knee: 0.054, ankle: 0.036, toe: 0.026 }; // limb radii, metres
 const LIMBS = [["shoulder", "elbow"], ["elbow", "wrist"], ["hip", "knee"], ["knee", "ankle"], ["ankle", "toe"]];
@@ -20,10 +23,14 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const unit = (a) => { const l = Math.hypot(...a) || 1; return a.map((v) => v / l); };
 const ok = (p) => p && p.every(Number.isFinite);
 
+let picked = null, large = false; // the tab last pressed, and whether the charts made way: kept while going through the clips of a session
+
 export class Stage {
-  constructor(tracks, clip, reps) {
+  constructor(tracks, clip, player, reps) {
     Object.assign(this, { t: tracks, clip, reps, frame: 0, zoom: 1 });
-    this.modes = [tracks.body && ["body", "Body model"], (tracks.pose || tracks.bar) && ["flat", "Flat sketch"], clip.cloud && ["cloud", "Point cloud"]].filter(Boolean);
+    this.path = new PathView(clip, player, reps);
+    this.modes = [tracks.body && ["body", "Body model"], clip.reps.length && ["path", "Bar path"], !tracks.body && (tracks.pose || tracks.bar) && ["flat", "Flat sketch"],
+      clip.cloud && ["cloud", "Point cloud"]].filter(Boolean);
     if (tracks.body) {
       this.row = new Int32Array(tracks.n).fill(-1);
       tracks.body_frames.forEach((f, i) => { if (f < tracks.n) this.row[f] = i; });
@@ -34,19 +41,22 @@ export class Stage {
     const overhead = clip.lift === "snatch" || clip.reps.some((r) => r.events.jerk_dip_start !== undefined);
     this.tall = overhead ? 2.3 : Math.max(1.95, Math.min(2.3, rise + 0.7));
     this.build();
-    this.setMode(this.modes[0]?.[0] ?? "flat");
+    player.on("hover", (f) => { if (this.mode === "path") this.path.mark(f); });
+    const has = (mode) => this.modes.some(([k]) => k === mode);
+    this.setMode(has(picked) ? picked : has("body") ? "body" : has("path") && (hasPath(clip) || !has("flat")) ? "path" : this.modes.at(-1)?.[0] ?? "flat");
   }
 
   build() {
     this.canvas = h("canvas", { role: "img" });
-    this.tabs = h("div", { class: "tabs", role: "group", "aria-label": "What to show in 3D" },
-      this.modes.map(([k, name]) => button(name, { text: name, title: null, "data-mode": k, onclick: () => this.setMode(k) })));
+    this.tabs = h("div", { class: "tabs", role: "group", "aria-label": "What to show" },
+      this.modes.map(([k, name]) => button(name, { text: name, title: null, "data-mode": k, onclick: () => { picked = k; this.setMode(k); } })));
     this.views = h("div", { class: "views" });
     this.about = h("p", { class: "about" });
+    this.grow = button("Larger", { icon: "larger", title: "Larger, without the charts (B)", class: "button icon larger", "aria-pressed": String(large), onclick: () => this.enlarge() });
     this.empty = h("div", { class: "empty", hidden: true });
-    this.node = h("section", { class: "stage", "aria-label": "3D view" }, this.canvas, h("div", { class: "over" }, this.tabs, this.views), this.empty, this.about);
+    this.node = h("section", { class: "stage", "aria-label": "Bar path and 3D view" }, this.canvas, this.path.node, h("div", { class: "over" }, this.tabs, this.views, this.path.side, this.grow), this.empty, this.about);
     this.watch = new ResizeObserver(() => this.draw());
-    this.watch.observe(this.canvas);
+    this.watch.observe(this.node);
     this.onTheme = () => { this.colours = themeColours(); this.draw(); };
     addEventListener("themechange", this.onTheme);
     this.colours = themeColours();
@@ -73,8 +83,15 @@ export class Stage {
     this.canvas.addEventListener("dblclick", () => { this.zoom = 1; this.look(this.presets()[0][0]); });
   }
 
+  enlarge(on = !large) { // null: as it was left
+    large = on ?? large;
+    this.grow.setAttribute("aria-pressed", String(large));
+    this.node.parentElement?.classList.toggle("tall", large);
+  }
+
   // Angles are the camera's: az 0 looks from where the clip was filmed.
   presets() {
+    if (this.mode === "path") return [];
     if (this.mode === "cloud") return [["Turned", -0.45, 0.16], ["As filmed", 0, 0.03], ["Above", 0, 1.2]];
     if (this.mode === "flat") return [["Turned", -0.55, 0.16], ["As filmed", 0, 0.03]];
     const front = this.facing(this.reps.of(this.frame));
@@ -94,8 +111,7 @@ export class Stage {
     return x * fx + z * fz < 0 ? Math.atan2(-x, -z) : Math.atan2(x, z);
   }
   look(name) {
-    const [, az, el] = this.presets().find(([n]) => n === name);
-    this.az = az; this.el = el;
+    [, this.az, this.el] = this.presets().find(([n]) => n === name) ?? [name, 0, 0];
     this.mark(name);
     this.draw();
   }
@@ -105,15 +121,23 @@ export class Stage {
     this.mode = mode;
     for (const b of this.tabs.children) b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
     this.tabs.hidden = this.modes.length < 2;
+    this.node.classList.remove("beside");
+    const path = mode === "path", { quality, why, old } = this.clip.forward;
+    this.canvas.hidden = path;
+    this.path.node.hidden = this.path.side.hidden = !path;
+    this.emptyFor = null;
     this.views.replaceChildren(...this.presets().map(([name]) => button(`View: ${name}`, { text: name, title: null, onclick: () => this.look(name) })));
     this.about.replaceChildren(...{
       body: [h("b", null, "3D body model."), " Estimated from the one camera, inside lifts only. The bar is drawn through the wrists; it was not measured in 3D."],
-      flat: [h("b", null, "Flat sketch, not a 3D reconstruction."), " The 2D tracking stood upright, with the other reps' bar paths behind it.",
-        this.t.body ? "" : [" For a real 3D figure, analyse the clip with ", h("code", null, "--body3d"), "."].flat()].flat(),
+      path: path && hasPath(this.clip) ? this.path.caption() : [],
+      flat: [h("b", null, "Flat sketch, not a 3D reconstruction."), " The 2D tracking stood upright, with the bar as the camera saw it",
+        quality === "left_out" && !old ? `. How far forward or back it went cannot be told in this clip: ${why}.` : ".",
+        " For a real 3D figure, analyse the clip with ", h("code", null, "--body3d"), "."],
       cloud: [h("b", null, "Point cloud."), " Depth guessed from single frames. It shows the scene; do not measure from it."],
     }[mode]);
+    this.about.hidden = !this.about.childNodes.length;
     this.canvas.setAttribute("aria-label", this.about.textContent);
-    this.look(this.presets()[0][0]);
+    this.look(this.presets()[0]?.[0]);
     if (mode !== "cloud" || this.points || this.loading) return;
     this.loading = "Reading the point cloud. The first time takes a few seconds.";
     this.draw();
@@ -128,8 +152,9 @@ export class Stage {
 
   draw() {
     const { canvas } = this, ratio = devicePixelRatio || 1, rep = this.reps.of(this.frame);
-    const width = canvas.clientWidth, height = canvas.clientHeight;
+    const width = this.node.clientWidth, height = this.node.clientHeight;
     if (!width || !height || this.az === undefined) return;
+    if (this.mode === "path") { this.drawPath(width, height, rep); return; }
     if (rep !== this.lookedAt && this.view && this.mode === "body") [, this.az, this.el] = this.presets().find(([n]) => n === this.view); // each rep may face elsewhere
     this.lookedAt = rep;
     if (canvas.width !== Math.round(width * ratio) || canvas.height !== Math.round(height * ratio)) {
@@ -142,8 +167,10 @@ export class Stage {
     c.lineCap = c.lineJoin = "round";
     const top = 40, foot = 46; // room for the buttons and the caption
     const usable = Math.max(120, height - top - foot);
-    const target = [0, this.tall / 2 - 0.03, 0];
-    const away = (this.tall / 2 + 0.06) / VIEW * Math.max(1, usable / width) / this.zoom;
+    if (this.mode === "flat") this.sheet(rep);
+    const tall = this.mode === "flat" ? this.sheetTall : this.tall;
+    const target = [0, tall / 2 - 0.03, 0];
+    const away = (tall / 2 + 0.06) / VIEW * Math.max(1, usable / width) / this.zoom;
     const from = add(target, [Math.sin(this.az) * Math.cos(this.el), Math.sin(this.el), Math.cos(this.az) * Math.cos(this.el)], away);
     const ahead = unit(add(target, from, -1)), right = unit(cross(ahead, [0, 1, 0])), up = cross(right, ahead);
     const focal = usable / 2 / VIEW;
@@ -162,6 +189,31 @@ export class Stage {
         ? [h("p", null, "The body model was run inside lifts only."), rep && button(`Go to rep ${rep.index}`, { text: `Go to rep ${rep.index}`, class: "button main", onclick: () => this.reps.go(rep) })]
         : [h("p", null, this.mode === "cloud" ? this.loading ?? this.trouble : "The lifter was not tracked in this frame.")]).filter(Boolean));
     }
+  }
+
+  drawPath(width, height, rep) {
+    const usable = hasPath(this.clip), plan = this.path.plan(width, height, rep, this.frame);
+    this.node.classList.toggle("beside", usable && plan.beside);
+    this.node.classList.toggle("low", height < 270);
+    const foot = this.about.offsetHeight, head = this.tabs.offsetWidth > 190 ? 32 : 0; // more tabs than fit over the caption
+    const key = [width, height, foot, head, plan.key].join();
+    if (usable && this.pathFor !== key) { this.pathFor = key; this.pathDrawn = this.path.draw(width, height, foot, head, rep, plan); }
+    if (usable) this.path.show(this.frame);
+    const drawn = usable && this.pathDrawn, why = drawn ? "" : `path${rep?.index}`;
+    if (this.emptyFor === why) return;
+    this.emptyFor = why;
+    this.empty.hidden = drawn;
+    if (!drawn) this.empty.replaceChildren(...this.noPath(usable));
+  }
+  noPath(others) {
+    const { clip } = this, { quality, why, old } = clip.forward;
+    if (others) return [h("p", null, "This rep's path was not followed.")];
+    if (quality === "left_out" && !old) {
+      return [h("h3", null, "No bar path for this clip"), h("p", null, `How far forward or back the bar went cannot be told, because ${why}. Its height and speed can: see the charts.`),
+        h("p", { class: "quiet" }, "Film from directly side-on, at hip height, with both plates in view.")];
+    }
+    return [h("h3", null, "No bar path yet"), h("p", null, "This clip was analysed before bar paths were kept. Analysing it again adds one, if the camera's angle allows it."),
+      clip.video && button("Analyse again", { text: "Analyse again", class: "button main", title: null, onclick: () => openAnalyse({ again: clip }) })].filter(Boolean);
   }
 
   line(c, a, b) {
@@ -235,7 +287,7 @@ export class Stage {
     };
     run(upto + 1, points.length - 1, this.colours.lineStrong, () => 1.25);
     run(1, upto, this.colours.stage, (i) => thickness(speeds[i], 1.5, 6) + 3);
-    run(1, upto, this.colours.ink, (i) => thickness(speeds[i], 1.5, 6));
+    run(1, upto, this.colours.accent, (i) => thickness(speeds[i], 1.5, 6));
   }
 
   // A figure from named joints: limbs, trunk, head and feet, far ones first, over their shadow.
@@ -314,11 +366,20 @@ export class Stage {
     xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
     const x0 = xs[xs.length >> 1] ?? 0, y0 = ys[Math.floor(ys.length * 0.95)] ?? 0;
     this.sheetFor = rep;
+    // As tall as what is drawn on it, whatever the scale makes of the lifter: a doubtful scale should not push the figure out of view.
+    let top = Infinity;
+    const head = t.keypoints.indexOf("head");
+    for (let f = from; f <= to; f += 3) {
+      if (t.pose && t.pose_conf[f * k + head] > 76) top = Math.min(top, t.pose[2 * (f * k + head) + 1]);
+      if (rep && t.path[2 * f + 1] !== UNKNOWN) top = Math.min(top, t.path[2 * f + 1]);
+    }
+    this.sheetTall = Number.isFinite(top) ? Math.max(0.6, (y0 - top) * mpp * 1.08 + 0.05) : 2.3;
     this.sheetAt = (array, i, z = 0) => (array[i] === UNKNOWN || array[i + 1] === UNKNOWN ? null : [(array[i] - x0) * mpp, (y0 - array[i + 1]) * mpp, z]);
     return this.sheetAt;
   }
   pane(c) { // the sheet the sketch is on, so that nobody takes it for depth
-    const corners = [[-1, 0, 0], [1, 0, 0], [1, this.tall, 0], [-1, this.tall, 0]].map((q) => this.p(q));
+    const high = this.sheetTall, half = high * 0.45;
+    const corners = [[-half, 0, 0], [half, 0, 0], [half, high, 0], [-half, high, 0]].map((q) => this.p(q));
     if (!corners.every(Boolean)) return;
     c.beginPath();
     for (const q of corners) c.lineTo(q[0], q[1]);
@@ -328,14 +389,6 @@ export class Stage {
   }
   flat(c, rep) {
     const { t, frame } = this, k = t.keypoints.length, at = this.sheet(rep), how = BY[t.bar_by[frame]];
-    this.clip.reps.filter((r) => r !== rep).forEach((r, i) => {
-      const z = -0.3 * (i + 1);
-      c.beginPath();
-      let last = null; // the lowest point, where the rep's number goes
-      for (let f = r.start; f <= r.end; f++) { const q = at(t.path, 2 * f, z), p = q && this.p(q); if (p) { c.lineTo(p[0], p[1]); if (!last || p[1] > last[1]) last = p; } }
-      c.strokeStyle = r.failed ? this.colours.red : this.colours.lineStrong; c.lineWidth = 1.5; c.stroke();
-      if (last) { c.fillStyle = this.colours.ink3; c.font = "12px Bahnschrift, sans-serif"; c.textAlign = "center"; c.fillText(String(r.index), last[0], last[1] + 15); }
-    });
     this.pane(c);
     const seen = (i) => (t.pose && t.pose_conf[frame * k + i] > 76 ? at(t.pose, 2 * (frame * k + i)) : null);
     let drawn = false;

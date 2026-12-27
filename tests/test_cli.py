@@ -151,7 +151,7 @@ def run(squat_clip, tmp_path_factory):
 def test_analyze_writes_every_output(run):
     _, _, out = run
     assert sorted(p.name for p in out.iterdir()) == [
-        "analysis.json", "bar_path.png", "keyframes.jpg", "overlay.mp4", "report.md", "source.json", "tracks.npz"]
+        "analysis.json", "bar_path.png", "camera.json", "keyframes.jpg", "overlay.mp4", "report.md", "source.json", "tracks.npz"]
     assert all(p.stat().st_size > 0 for p in out.iterdir())
 
 
@@ -166,7 +166,9 @@ def test_analysis_json_has_the_rep(run):
     assert rep["metrics"]["depth_bar_travel_m"] == pytest.approx(0.55, abs=0.03)
     assert rep["metrics"]["eccentric_time_s"] == pytest.approx(1.0, abs=0.2)
     assert rep["events"]["descent_start"] < rep["events"]["bottom"] < rep["events"]["ascent_end"]
-    assert {f["code"] for f in rep["findings"]} == {"bar_path"}
+    assert {f["code"] for f in rep["findings"]} == {"bar_path", "path_deviation"}
+    assert len(rep["path"]["forward_m"]) == len(rep["path"]["height_m"]) == 2 * rep["path"]["points_per_phase"] + 1
+    assert d["horizontal"]["quality"] == "measured"
     assert any(n.startswith("Detected lift: back squat") for n in d["notes"])
     assert any(n.startswith("No pose available") for n in d["notes"])
     assert not any(n.startswith("From the file name") for n in d["notes"])  # 'clip.mp4' says nothing
@@ -236,7 +238,7 @@ def test_no_video_skips_the_overlay(squat_clip, tmp_path):
     out = tmp_path / "out"
     assert cli.main(["analyze", str(squat_clip[0]), "--no-pose", "--classical", "--no-video", "--out", str(out)]) == 0
     assert sorted(p.name for p in out.iterdir()) == [
-        "analysis.json", "bar_path.png", "keyframes.jpg", "report.md", "source.json", "tracks.npz"]
+        "analysis.json", "bar_path.png", "camera.json", "keyframes.jpg", "report.md", "source.json", "tracks.npz"]
 
 
 def test_review_flag_sends_the_sheet_and_never_fails_the_analysis(squat_clip, tmp_path, monkeypatch, capsys):
@@ -565,7 +567,7 @@ def test_analyze_with_pose_end_to_end(squat_clip, tmp_path, monkeypatch, capsys)
     rep = d["reps"][0]
     assert rep["metrics"]["depth_bar_travel_m"] == pytest.approx(0.55, abs=0.03)
     assert rep["metrics"]["hip_below_knee_m"] > 0.02
-    assert {f["code"]: f["severity"] for f in rep["findings"]} == {"bar_path": "good", "depth": "good"}
+    assert {f["code"]: f["severity"] for f in rep["findings"]} == {"bar_path": "good", "depth": "good", "path_deviation": "info"}
     assert any("bar carried behind the shoulders" in n for n in d["notes"])
 
 

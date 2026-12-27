@@ -7,7 +7,8 @@ taken from the code.
 
 | do this | why |
 |---|---|
-| Film from directly side-on | Horizontal bar travel and joint angles are measured in the image plane. They are only correct when the image plane is the plane the lift happens in. |
+| Film from directly side-on | Horizontal bar travel and joint angles are measured in the image plane. They are only correct when the image plane is the plane the lift happens in. Up to 50° off, bar travel can be worked out from the two plates, less exactly. |
+| Have something upright in the background (a rack, a door frame, a wall edge) | It tells how far the camera is rolled. Without it, a phone leaning by 2° moves the bar 4 cm forward or back over the height of a lift, and nothing shows it. |
 | Put the camera at about hip height, level | The tracker expects the plate's long axis to be near vertical, and one scale is used for the whole bar path. A level camera at mid-height keeps both assumptions close to true. |
 | Use a tripod or prop the phone. Do not move it | The camera is assumed to be fixed. Bar positions are compared in pixels across the clip, and the background model is a median over the clip. |
 | Keep the whole lift in frame, with headroom above the bar overhead | Jerks and snatches can take the bar and plates out of the top of the picture. The bar path is clipped there, and the plate cannot be seen. The snatch/clean decision and the jerk check look at whether the wrists end above the head. |
@@ -23,8 +24,9 @@ taken from the code.
 
 `kinematics.bar_kinematics` turns the bar's pixel track into metres. Vertical travel is pixels times
 scale. Horizontal travel is pixels times scale, divided by the view aspect (the cosine of the angle
-off side-on, see [below](#what-degrades-at-oblique-angles)) to undo foreshortening. That correction is
-a rough one, so the code does not rely on it for judgements.
+off side-on, see [below](#what-degrades-at-oblique-angles)) to undo foreshortening, after the camera's own tilt
+has been taken out. [How it works](how-it-works.md#5-forward-and-backward-travel) has the geometry and how well it
+does.
 
 `kinematics.joint_angles` computes knee, hip, elbow and ankle angles and torso and shin lean from the 2D
 keypoints of the camera-side limbs. These are angles as projected on the image. Side-on they match the
@@ -107,21 +109,24 @@ The code estimates the camera angle in two ways and takes whichever says the vie
   the shape of a single plate.
 
 When the resulting cosine (the view aspect) is below 0.85, about 32° or more off side-on, the report
-adds a `Camera is about N° off side-on` note and the following changes apply.
+says so in a note and the following changes apply.
 
-### Horizontal bar checks are withheld
+### Horizontal bar checks are approximate, then withheld
 
-Findings that depend on horizontal bar or foot travel are removed from the report, good and bad alike:
+| camera off side-on | forward and backward bar travel, and foot movement |
+|---|---|
+| up to 32° | judged as from the side |
+| 32° to 50°, both plates followed | reported with a margin, 2 to 4 cm at 42°. Judged only where the value is past its threshold by more than that; otherwise the report says it is too close to call |
+| 32° to 50°, one plate, or the plates hidden for more than 30% of the lift | left out |
+| more than 50° | left out |
 
-| removed findings |
-|---|
-| `trajectory_type`, `bar_sweep`, `bar_away_off_floor`, `bar_loop_forward`, `caught_forward`, `small_loop` |
-| `bar_path`, `bar_path_drift` |
-| `jerk_dip_forward`, `press_dip_forward` |
-| `jump_forward`, `jump_back` |
+The findings concerned are marked "H" in [Metrics and findings](metrics.md#when-findings-are-removed-or-softened), which
+also has the details. The type of bar path (`trajectory_type`) is only given up to 32°. Where findings are left
+out, the metrics behind them (for example `rearward_sweep_m`, `net_horizontal_m`) are still listed in the metric
+table. Do not rely on them.
 
-The underlying metrics (for example `rearward_sweep_m`, `net_horizontal_m`) are still listed in the
-metric table. Treat them as approximate.
+For the oblique case, keep both plates in view through the whole lift: do not let a rack upright or another person
+cover the edge of one.
 
 Vertical bar metrics (heights, drops, speeds, timings) are still judged. The plate's long axis keeps its
 true length at any angle, so the vertical scale holds.

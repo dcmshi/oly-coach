@@ -13,6 +13,7 @@ import numpy as np
 from scipy.interpolate import PchipInterpolator
 
 from oly_coach.body3d import NAMES as BODY3D_NAMES
+from oly_coach.camera import Camera
 from oly_coach.types import KEYPOINTS, KP, BarTrack, PoseTrack
 
 FPS = 60.0
@@ -396,12 +397,102 @@ def squat_video(path: Path, reps: int = 1, fps: float = 30.0) -> tuple[Path, np.
     return write_video(path, centres, fps), centres
 
 
+# --------------------------------------------------------------- a lift filmed from anywhere
+
+
+def _noise(n: int, sd: float, rng: np.random.Generator) -> np.ndarray:
+    """Detector noise as the real tracks have it: half of it new in every frame, half wandering over a few."""
+    white = rng.normal(0, sd, n)
+    slow = np.convolve(rng.normal(0, 1, n + 8), np.ones(9) / 3.0, mode="valid") * sd
+    return (white + slow) / np.sqrt(2)
+
+
+def filmed(
+    bar: BarTrack,
+    pose: PoseTrack,
+    angle: float = 40.0,
+    near: int = 1,
+    facing: int = 1,
+    side: np.ndarray | float = 0.0,
+    turn: np.ndarray | float = 0.0,
+    tilt: np.ndarray | float = 0.0,
+    start_height: float = 0.225,
+    roll: float = 0.0,
+    pitch: float = 0.0,
+    eye: float = 1.0,
+    distance: float = 3.0,
+    off_centre: float = 0.0,
+    noise_px: float = 0.0,
+    sleeve: bool = False,
+    seed: int = 0,
+) -> tuple[list[BarTrack], PoseTrack, Camera]:
+    """A side-on lift put into the world in 3D and filmed by a phone `angle` degrees off side-on.
+
+    `bar` and `pose` are the lift as this module's other functions make it (facing right, side-on); they are read
+    back as metres forward and up. The bar is level with the lifter square to it, except that it turns
+    `turn` degrees to the lifter's left, has its right end `tilt` metres higher than its left, and goes `side`
+    metres toward the nearer plate along with the lifter's whole body. `near` is the side of the picture the nearer
+    plate is on; with `facing` (+1 = right in the picture) it says whether the camera is in front or behind.
+    `sleeve` puts the bar's sleeve into the nearer plate's box while the bar is low, as the detector does.
+    Returns the plate tracks, the pose and the camera.
+    """
+    n, rng = len(bar), np.random.default_rng(seed)
+    a = np.radians(angle)
+    cam = Camera(1080.0, 1920.0, roll, pitch)
+    ahead = facing * np.array([np.cos(a), near * np.sin(a)])  # in X (right) and Z (away)
+    to_near = np.array([near * np.sin(a), -np.cos(a)])
+    left = facing * np.array([-near * np.sin(a), np.cos(a)])
+    middle = np.array([off_centre, distance])
+
+    def metres(px: np.ndarray) -> tuple[np.ndarray, np.ndarray]:  # forward of the bar's start, and up from the floor
+        return (px[:, 0] - bar.xy_px[0, 0]) * SCALE, start_height - (px[:, 1] - bar.xy_px[0, 1]) * SCALE
+
+    def seen(ground: np.ndarray, up: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(N, 2) pixels and (N,) distance along the lens axis of points over `ground` (X, Z) at height `up`."""
+        r, p = np.radians(roll), np.radians(pitch)
+        y = up - eye
+        z = ground[:, 1] * np.cos(p) + y * np.sin(p)
+        v = y * np.cos(p) - ground[:, 1] * np.sin(p)
+        x = ground[:, 0] * np.cos(r) + v * np.sin(r)
+        v = v * np.cos(r) - ground[:, 0] * np.sin(r)
+        return np.stack([cam.width / 2 + cam.focal * x / z, cam.height / 2 - cam.focal * v / z], axis=1), z
+
+    shift = _arr(side, n)[:, None] * to_near
+    fwd, up = metres(bar.xy_px)
+    at = middle + fwd[:, None] * ahead + shift
+    phi, lean = np.radians(_arr(turn, n)), _arr(tilt, n)
+    along_left = np.stack([left[0] * np.cos(phi) - left[1] * np.sin(phi), left[0] * np.sin(phi) + left[1] * np.cos(phi)], axis=1)
+    plates = []
+    for sign in (1, -1):  # the left-hand plate, the right-hand one
+        xy, z = seen(at + sign * 0.68 * along_left, up - sign * lean / 2)
+        r_px = cam.focal * 0.225 / z
+        aspect = np.full(n, max(0.35, float(np.cos(a))))
+        if noise_px:
+            xy = xy + np.stack([_noise(n, noise_px, rng), _noise(n, noise_px / 2, rng)], axis=1)
+        nearer = float(np.median(z)) < distance
+        if sleeve and nearer:
+            low = up < up[0] + 0.4 if start_height < 0.5 else up < np.median(up)
+            xy[low, 0] += near * 0.25 * r_px[low]
+            aspect[low] += 0.25
+        plates.append(BarTrack(xy, r_px, np.full(n, 0.9), aspect))
+    plates.sort(key=lambda p: float(np.median(p.xy_px[:, 0])))
+
+    apart = {"wrist": 0.40, "elbow": 0.30, "shoulder": 0.20, "hip": 0.12}
+    pts = np.zeros_like(pose.xy_px)
+    for name, i in KP.items():
+        f, h = metres(pose.xy_px[:, i])
+        lateral = apart.get(name[2:], 0.15) * (1 if name.startswith("l_") else -1) if name[:2] in ("l_", "r_") else 0.0
+        xy, _ = seen(middle + f[:, None] * ahead + lateral * left + shift, h)
+        pts[:, i] = xy + (np.stack([_noise(n, 0.8 * noise_px, rng), _noise(n, 0.8 * noise_px, rng)], axis=1) if noise_px else 0.0)
+    return plates, PoseTrack(pts, pose.conf.copy()), cam
+
+
 # ------------------------------------------------------------------------------ helpers
 
 
 def codes(rep) -> dict[str, str]:
-    """Finding code -> severity for one analysed rep."""
-    return {f.code: f.severity for f in rep.findings}
+    """Finding code -> severity for one analysed rep, without `path_deviation`, which describes every rep."""
+    return {f.code: f.severity for f in rep.findings if f.code != "path_deviation"}
 
 
 def kin(bar: BarTrack, pose: PoseTrack | None = None):

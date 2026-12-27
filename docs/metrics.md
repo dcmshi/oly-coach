@@ -39,9 +39,10 @@ Each finding carries one of these source strings.
 | `GRABE` | Grabe & Widule 1988 (jerk norms) |
 | `TILLAAR` | van den Tillaar et al. 2024 (1RM squat sticking region) |
 | `CONVENTION` | coaching convention, not a published threshold |
-| `IPF` | IPF depth rule |
+| `PARALLEL` | the usual definition of a squat below parallel |
 | `NO_CLEAN_NORM` | no verified clean-specific norm; snatch values are not applied |
 | `NO_PRESS_NORM` | no verified push press norm; the jerk value is for comparison only |
+| `NO_PATH_NORM` | no verified norm; reported without a judgement |
 
 `press_out` uses the literal string "IWF rule". For a clean, `trajectory_type` uses "classification
 from Cunanan et al. 2020 (elite snatch bar paths); no clean norm".
@@ -50,19 +51,40 @@ The published bar values are snatch values. A clean (on its own or in a clean & 
 measurements, but as `info` findings with the threshold text `not judged for the clean` (`UNJUDGED`)
 and the source `NO_CLEAN_NORM`. See the table below.
 
-## When findings are removed
+## When findings are removed or softened
 
 | condition | effect |
 |---|---|
 | Plate detected in fewer than 30% of the frames inside reps | Run marked `UNRELIABLE`. Only `info` findings are kept |
-| Camera more than about 32° off side-on (view aspect below 0.85) | Findings marked "H" in the tables below are removed, whatever their severity |
+| Camera about 32° to 50° off side-on (view aspect below 0.85), both plates followed and seen in at least 70% of the frames inside reps | Findings marked "H" below are approximate. See the next table |
+| Camera more than 50° off side-on, or more than 32° with one plate followed or the plates seen less than that | Findings marked "H" are removed, whatever their severity |
 | No pose (`--no-pose`) | Findings marked "pose" are not produced |
 
 The view aspect is the cosine of the angle off side-on. It comes from the plate's short/long axis ratio
 and, when both plates are tracked, from their apparent separation, whichever is smaller. See
 [How it works](how-it-works.md#3-metric-scale-and-view-angle).
 
-Metrics are never removed. At an oblique angle the horizontal ones are still listed but are approximate.
+An approximate finding has a margin: two standard errors of the measurement, which grow with the angle and with
+the height the bar has travelled ([how it is worked out](how-it-works.md#what-is-reported)). At 42° it is about
+2.5 cm for the first pull and 3.5 cm for the catch, if the room shows enough uprights to tell whether the camera
+was level; 4 cm and 8 cm if it does not.
+
+| the value is | then the finding |
+|---|---|
+| on either side of its threshold by more than the margin | is made as usual, ending `Approximate: ±N cm from this camera angle` |
+| within the margin of its threshold | becomes `info`, whatever it was: `... which is too close to call` |
+| any, but the margin is above the limit in the table | is not made |
+
+| code | feet have moved by then | margin allowed |
+|---|---|---|
+| `bar_away_off_floor`, `bar_sweep` | no | 5 cm |
+| `bar_loop_forward`, `caught_forward`, `small_loop`, `path_deviation` | yes | 7 cm |
+| `bar_path`, `bar_path_drift`, `bar_over_foot`, `jerk_dip_forward`, `press_dip_forward` | no | 5 cm |
+| `jump_forward`, `jump_back` | | 4 cm, fixed. Not made without the camera's tilt |
+| `trajectory_type` | | Not made: it turns on 1.5 cm |
+
+Metrics are never removed. Where findings are left out, the horizontal ones are still listed; do not rely on them.
+`horizontal` in `analysis.json` says which case a clip is.
 
 Two further conditions add a note to the report and remove nothing:
 
@@ -73,6 +95,44 @@ Two further conditions add a note to the report and remove nothing:
 
 "Plate detected" means a frame whose bar confidence is above 0.5. Frames bridged between detections or
 following the wrists have confidence 0.35 and do not count.
+
+## The bar's path, in every lift
+
+Produced by `_path` and `barpath.py`. "The start" is lift-off, the start of the dip, or the start of the descent.
+The path runs to the catch, or to the end of the ascent in a squat.
+
+| key | unit | what it measures |
+|---|---|---|
+| `path_max_forward_m`, `path_max_forward_height_m` | m | Furthest the bar goes in front of the vertical line through its start, and the bar's height above the start there (negative is below) |
+| `path_max_backward_m`, `path_max_backward_height_m` | m | The same behind that line, toward the lifter. Both distances are 0 or more |
+| `bar_turn_deg` | deg | Two plates, camera 25° to 50° off side-on. How far the bar has turned about the vertical since the start, at the top of the pull or the catch (jerk: the catch or the end; squat: the bottom), whichever is larger. Positive is to the lifter's left: the right hand ahead of the left. Good to about 2° |
+| `bar_ahead_of_midfoot_top_m`, `bar_ahead_of_midfoot_bottom_m` | m | Squats, two plates and the camera's tilt known. The bar in front of the middle of both feet (halfway from heel to big toe), standing and at the bottom. The difference is good to the margin above. Each by itself can be off by about 5 cm, because it also depends on the lifter standing in the middle of the bar |
+
+In a clean and jerk these are about the clean; the jerk's own forward travel is `jerk_dip_forward_m`.
+
+| code | severity | condition | threshold text | source | notes |
+|---|---|---|---|---|---|
+| `path_deviation` | info | always | (none) | NO_PATH_NORM | H. How far forward and back, and at what height |
+| `bar_over_foot` | info | squats, when it can be seen | (none) | NO_PATH_NORM | H, pose. The change from standing to the bottom |
+| `bar_turn` | info | `bar_turn_deg` of 5 or more either way | told apart from noise above 5° | NO_PATH_NORM | The 5° is what can be measured, not what is acceptable |
+
+Whether one end of the bar is higher than the other is not reported: from one camera it cannot be told from
+perspective ([why](how-it-works.md#what-is-reported)).
+
+### Across the reps of a clip
+
+With three or more completed reps of one kind, a note says how alike their paths are, and `consistency` in
+`analysis.json` has the numbers. It is not a finding, and there is no norm for it.
+
+| key | unit | what it measures |
+|---|---|---|
+| `reps` | | Reps compared |
+| `path_spread_m` | m | Standard deviation between reps of the forward position at matched heights (every 5 cm, from the start to the top of the pull or drive, or down to the bottom of the squat), as a root mean square over the heights |
+| `path_spread_max_m`, `path_spread_max_height_m` | m | The largest of them and the height it is at |
+| `catch_spread_m` | m | The same for the position at the catch, or at the bottom of a squat |
+
+About 1 cm of a spread is the measurement. Roll of the camera and an angle that is a little off are the same for
+every rep of a clip, so the spread between reps is a better number than any one rep's distance.
 
 ## Snatch, clean, and the pull of a clean & jerk
 
@@ -97,7 +157,8 @@ Produced by `_pull` and `_pull_body`. Events used: `liftoff`, `peak_velocity`, `
 | `trajectory_type` | 1, 2 or 3 | Bar path type relative to the vertical line through the start (see below) |
 | `arm_bend_before_peak_deg` | deg | Pose. Largest elbow angle in the first quarter of the pull minus the smallest elbow angle in the first 85% of the pull (lift-off to peak speed) |
 | `torso_tip_first_pull_deg` | deg | Pose. Largest torso lean between lift-off and the bar passing the knee, minus torso lean at lift-off |
-| `foot_displacement_m` | m | Pose. Heel position just after the catch minus heel position just before lift-off. Positive is forward |
+| `foot_displacement_m` | m | Pose. How far the feet moved between lift-off and the catch. Positive is forward. With two plates and the camera's tilt known, the middle of both feet over the floor; otherwise the camera-side heel across the picture |
+| `foot_sideways_m` | m | Pose, two plates, camera's tilt known. The same to the side. Positive is to the lifter's right |
 | `elbow_extension_after_catch_deg` | deg | Pose, snatch only. Largest elbow angle between catch and end of recovery, minus elbow angle at the catch |
 
 Trajectory type, from `trajectory_type()`:
@@ -260,14 +321,14 @@ bottom.
 | `sticking_point` | warn | sticking region found and `sticking_velocity_mps` < 0.1 | same | TILLAAR | |
 | `bar_path_drift` | warn | `bar_horizontal_range_m` > 0.08 | flagged above 0.08 m | CONVENTION | H. The message adds "forward at the bottom" when `bar_forward_at_bottom_m` > 0 |
 | `bar_path` | good | `bar_horizontal_range_m` ≤ 0.08 | flagged above 0.08 m | CONVENTION | H |
-| `depth_high` | fault | `hip_below_knee_m` < −0.03 | hip crease below the top of the knee | IPF | pose |
-| `depth_borderline` | info | −0.03 ≤ `hip_below_knee_m` < 0.02 | hip crease below the top of the knee | IPF | pose |
-| `depth` | good | `hip_below_knee_m` ≥ 0.02 | hip crease below the top of the knee | IPF | pose |
+| `depth_high` | fault | `hip_below_knee_m` < −0.03 | hip crease below the top of the knee | PARALLEL | pose |
+| `depth_borderline` | info | −0.03 ≤ `hip_below_knee_m` < 0.02 | hip crease below the top of the knee | PARALLEL | pose |
+| `depth` | good | `hip_below_knee_m` ≥ 0.02 | hip crease below the top of the knee | PARALLEL | pose |
 | `hips_shoot_up` | warn | `torso_tip_out_of_hole_deg` > 10 | flagged above 10° | CONVENTION | pose |
 | `torso_forward` | info | `torso_minus_shin_deg` > 25 (back squat) or > 15 (front squat) | flagged above 25° / 15° | CONVENTION | pose |
 
 Depth is judged from the hip and knee joint keypoints, not from the hip crease and the top of the knee
-that the IPF rule names. That is why a band around parallel is reported as "too close to call".
+that the definition names. That is why a band around parallel is reported as "too close to call".
 
 A pose metric is left out for a rep when a joint it needs is hidden at the bottom (often the hip, behind
 the plates), and the findings built on it are not produced.

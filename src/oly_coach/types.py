@@ -52,6 +52,8 @@ class BarTrack:
     ends_px: np.ndarray | None = None  # (N, 2, 2) the two tips of the bar, when both plates place it; NaN where unknown
     shaft_px: np.ndarray | None = None  # (N, 5) the bar's shaft as found in the image: x, y of a point on it, its
     #                                     direction (unit dx, dy) and a score; NaN where it was not found
+    plates_px: np.ndarray | None = None  # (N, 2, 2) the nearer and the farther plate as seen, when both place the bar
+    near: int = 0  # +1 if the nearer plate is on the right of the picture, -1 on the left, 0 when that is not known
 
     def __len__(self) -> int:
         return len(self.xy_px)
@@ -112,6 +114,7 @@ class RepAnalysis:
     metrics: dict[str, float] = field(default_factory=dict)
     findings: list[Finding] = field(default_factory=list)
     failed: bool = False  # an attempt that was not completed (the lockout was missed); not counted as a rep
+    path: dict | None = None  # the bar's path for drawing, see barpath.exported
 
 
 @dataclass
@@ -122,3 +125,5 @@ class LiftAnalysis:
     facing: int  # +1 lifter faces image right, -1 faces image left
     reps: list[RepAnalysis] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    horizontal: dict = field(default_factory=dict)  # how far the forward and backward numbers can be trusted
+    consistency: dict[str, float] = field(default_factory=dict)  # how alike the paths of the reps are

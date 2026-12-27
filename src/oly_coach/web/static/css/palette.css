@@ -1,0 +1,17 @@
+/* The colours. Made for the dark theme: blue-black surfaces and an electric blue. The light theme is the same idea in daylight. */
+:root {
+  --floor: #e8eef9; --panel: #ffffff; --raised: #f0f5fd; --hover: #dde7f8; --tile-hover: #fafcff; --chip: #dde7f7; --band: #ecf2fe;
+  --line: #d5dff0; --line-strong: #7f90ae; --ink: #0d1629; --ink-2: #3b4963; --ink-3: #525f7a; --on-ink: #ffffff;
+  --accent: #164ee5; --accent-hover: #0f3cba; --on-accent: #ffffff; --accent-wash: #dfe8ff; --rep: #5a85f2;
+  --warn: #e59406; --warn-ink: #865000; --warn-wash: #fff1d8; --fault: #b50010; --fault-wash: #ffe8ea; --on-fault: #ffffff;
+  --by-plate: #2d9149; --by-shaft: #149ebc; --by-hands: #b032ad; --stage: #f1f6fe; --stage-line: #c6d4ee;
+  --lift: 0 0 0 1px rgb(14 34 90 / .07), 0 1px 2px rgb(14 34 90 / .05), 0 12px 26px -18px rgb(14 34 90 / .32);
+}
+:root[data-theme="dark"] {
+  --floor: #0a0e16; --panel: #141a26; --raised: #1f2838; --hover: #2b364c; --tile-hover: #182132; --chip: #232e43; --band: #1a2436;
+  --line: #283550; --line-strong: #6d7e9d; --ink: #eff4fd; --ink-2: #bac7dd; --ink-3: #95a4be; --on-ink: #0a0e16;
+  --accent: #5c95ff; --accent-hover: #86b0ff; --on-accent: #06112a; --accent-wash: #172a52; --rep: #5c95ff;
+  --warn: #ffc931; --warn-ink: #ffd261; --warn-wash: #372e17; --fault: #f54748; --fault-wash: #33151e; --on-fault: #1c0305;
+  --by-plate: #30cc7b; --by-shaft: #60dcf0; --by-hands: #d965ca; --stage: #0f1521; --stage-line: #293655;
+  --lift: 0 0 0 1px #283550;
+}

@@ -13,6 +13,10 @@ the image, from the 3D body model, from the mocap joints, all with this project'
 definitions) and reports the error of the first two against the third, by how the person stood
 to the camera. Tracks and 3D joints are kept under --out, so a rerun only recomputes the table.
 
+Another body model can be scored the same way: give a worker with the command line and output of
+tools/body3d/worker.py as --worker, its interpreter as --worker-python, and a --tag of its own to
+keep its joints and its report apart from the default model's.
+
 What this does not cover: a barbell, plates in front of the body, Olympic lifts, a phone held
 low. It is a check that the angles are right for an unloaded squat seen from the side, the
 half-profile and the front.
@@ -38,6 +42,7 @@ from oly_coach.kinematics import facing_direction, joint_angles
 from oly_coach.types import PoseTrack
 
 SQUAT = "6"
+TAG = "body3d"  # cache name of the default body model's joints
 CAMERAS = ("17", "18")
 ANGLES = ("knee", "hip", "ankle", "torso_lean", "shin_lean", "torso_lean_raw", "shin_lean_raw")
 # our joint -> the dataset's skeleton joint (joints_names.txt)
@@ -139,7 +144,7 @@ def errors(est: np.ndarray, ref: np.ndarray) -> dict[str, float] | None:
 
 
 def one(folder: Path, out: Path, vid: str, cam: str, rows: list[dict[str, str]], device: str,
-        most: int = 0) -> list[dict]:
+        most: int = 0, tag: str = TAG) -> list[dict]:
     """One recording and camera: angle errors inside the labelled squats, separately for each way the
     person stood to the camera (they turn part-way through a recording)."""
     src = extract(folder, vid, cam, out / "videos")
@@ -160,7 +165,7 @@ def one(folder: Path, out: Path, vid: str, cam: str, rows: list[dict[str, str]],
     if not by_view:
         return []
     frames = body3d.lift_frames([s for spans in by_view.values() for s in spans], n, fps)
-    saved = out / f"{vid}-cam{cam}.body3d.npz"
+    saved = out / f"{vid}-cam{cam}.{tag}.npz"
     body = body3d.load(saved) if saved.exists() else None
     if body is None or not body3d.covers(body, frames):
         body = body3d.run(src, pose, frames, saved, device, body3d.progress_to_stderr)
@@ -255,7 +260,16 @@ def main() -> int:
     ap.add_argument("--videos", nargs="+", help="only these recordings, e.g. PM_008")
     ap.add_argument("--reps", type=int, default=0, help="at most this many squats per recording, spread evenly (0 = all)")
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--worker", type=Path, help="score this worker instead of tools/body3d/worker.py (needs its own --tag)")
+    ap.add_argument("--worker-python", type=Path, help="interpreter for --worker (default: the tools/body3d environment)")
+    ap.add_argument("--tag", default=TAG, help="name the joints and the report are kept under")
     args = ap.parse_args()
+    if (args.worker or args.worker_python) and args.tag == TAG:
+        ap.error("--worker needs a --tag, so the default model's cached joints are left alone")
+    if args.worker:
+        body3d.find_worker = lambda: args.worker
+    if args.worker_python:
+        body3d.find_python = lambda: args.worker_python
 
     (args.out / "videos").mkdir(parents=True, exist_ok=True)
     results = []
@@ -265,7 +279,7 @@ def main() -> int:
         for cam in args.cameras:
             print(f"{vid} cam{cam}")
             try:
-                res = one(args.data, args.out, vid, cam, rows, args.device, args.reps)
+                res = one(args.data, args.out, vid, cam, rows, args.device, args.reps, args.tag)
             except (body3d.Body3DError, FileNotFoundError) as e:
                 print(f"  skipped: {e}")
                 continue
@@ -277,9 +291,10 @@ def main() -> int:
     if not results:
         print("nothing was compared")
         return 1
-    (args.out / "validation.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
+    report = "validation" if args.tag == TAG else f"validation-{args.tag}"
+    (args.out / f"{report}.json").write_text(json.dumps(results, indent=1), encoding="utf-8")
     md = to_markdown(results)
-    (args.out / "validation.md").write_text(md, encoding="utf-8")
+    (args.out / f"{report}.md").write_text(md, encoding="utf-8")
     print("\n" + md)
     return 0
 

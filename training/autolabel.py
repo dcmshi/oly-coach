@@ -20,12 +20,18 @@ from PIL import Image
 from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
 
 MODEL = "IDEA-Research/grounding-dino-base"
-PROMPT = "bumper plate. weight plate. barbell disc."
+# Asked one at a time. In one prompt together ("bumper plate. weight plate. barbell disc.") the last phrase
+# gives the best score to a box round the whole barbell, the plates themselves fall below the threshold, and
+# frames with two plain plates against a white wall come out with no label at all.
+PROMPTS = ("weight plate.", "round plate.", "wheel.")
 
 
 def keep(box: np.ndarray, w: int, h: int) -> bool:
-    bw, bh = box[2] - box[0], box[3] - box[1]
-    return 0.03 * h < bh < 0.30 * h and 0.2 < bw / bh < 1.25 and bw > 8
+    """The size limits are shares of the long side, so a landscape frame is not judged more loosely than an
+    upright one. From side-on and close by a plate fills up to 40% of it, and edge-on it is a tenth as wide as
+    tall. Something both that tall and narrow is a person."""
+    bw, bh, side = box[2] - box[0], box[3] - box[1], max(w, h)
+    return 0.03 * side < bh < 0.45 * side and 0.1 < bw / bh < 1.25 and bw > 6 and (bh < 0.3 * side or bw > 0.6 * bh)
 
 
 def nms(boxes: np.ndarray, scores: np.ndarray, thr: float = 0.5) -> list[int]:
@@ -45,6 +51,18 @@ def nms(boxes: np.ndarray, scores: np.ndarray, thr: float = 0.5) -> list[int]:
     return out
 
 
+def without_sleeve(boxes: np.ndarray, scores: np.ndarray) -> np.ndarray:
+    """Indices of the boxes to keep: not those wider than tall that hold a narrower box of the same height,
+    which is the same plate without the end of the bar."""
+    ok = []
+    for i, b in enumerate(boxes):
+        h = b[3] - b[1]
+        ok.append(b[2] - b[0] <= 1.02 * h or not any(
+            abs(o[1] - b[1]) < 0.08 * h and abs(o[3] - b[3]) < 0.08 * h and o[0] > b[0] - 0.05 * h and o[2] < b[2] + 0.05 * h
+            and o[2] - o[0] < 0.92 * (b[2] - b[0]) and scores[j] > 0.5 * scores[i] for j, o in enumerate(boxes) if j != i))
+    return np.flatnonzero(ok)
+
+
 def is_group(box: np.ndarray, others: np.ndarray) -> bool:
     """A box drawn round a whole stack of plates: it swallows two or more other boxes."""
     inside = 0
@@ -62,7 +80,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--frames", default="data/frames")
     ap.add_argument("--out", default="data/labels.json")
-    ap.add_argument("--threshold", type=float, default=0.16)
+    ap.add_argument("--threshold", type=float, default=0.2)
     ap.add_argument("--preview", type=int, default=0)
     args = ap.parse_args()
 
@@ -75,14 +93,19 @@ def main() -> None:
     labels, tiles = {}, []
     for n, f in enumerate(files):
         image = Image.open(f).convert("RGB")
-        inputs = processor(images=image, text=PROMPT, return_tensors="pt").to(device)
-        with torch.no_grad():
-            outputs = model(**inputs)
-        res = processor.post_process_grounded_object_detection(
-            outputs, threshold=args.threshold, text_threshold=0.2, target_sizes=[image.size[::-1]]
-        )[0]
-        boxes, scores = res["boxes"].cpu().numpy(), res["scores"].cpu().numpy()
+        found = []
+        for prompt in PROMPTS:
+            inputs = processor(images=image, text=prompt, return_tensors="pt").to(device)
+            with torch.no_grad(), torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
+                outputs = model(**inputs)
+            res = processor.post_process_grounded_object_detection(
+                outputs, threshold=args.threshold, text_threshold=0.1, target_sizes=[image.size[::-1]]
+            )[0]
+            found.append((res["boxes"].float().cpu().numpy(), res["scores"].float().cpu().numpy()))
+        boxes, scores = (np.concatenate(v) for v in zip(*found))
         ok = [i for i in range(len(boxes)) if keep(boxes[i], *image.size)]
+        boxes, scores = boxes[ok], scores[ok]
+        ok = without_sleeve(boxes, scores)
         boxes, scores = boxes[ok], scores[ok]
         sel = nms(boxes, scores) if len(boxes) else []
         sel = [i for i in sel if not is_group(boxes[i], boxes[[j for j in sel if j != i]])]

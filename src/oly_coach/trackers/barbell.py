@@ -440,6 +440,44 @@ def _hands_per_plate(plate_xy: np.ndarray, grip: np.ndarray, r: float, limits=(0
     return float(np.clip(slope, *limits))
 
 
+def without_sleeve(plates: list[BarTrack]) -> list[BarTrack]:
+    """Two plate tracks with the bar's sleeve taken out of the boxes they were read from.
+
+    Off side-on the sleeve sticks out past the nearer plate, and the detector now and then takes it
+    in: mostly near the floor, hardly ever overhead. The box's centre then sits 40 px or so too far
+    out, and since that depends on height it looks like the bar moving forward or back by some 5 cm
+    in every lift. The sleeve is always on the outside, so the plate's inner edge is where it was,
+    and the plate is half its own width out from there. A farther plate that reads narrow is half
+    hidden by the lifter, who is on its inside, so there the outer edge is the good one.
+    """
+    if len(plates) != 2 or any(pl.aspect is None or not (pl.conf > 0.5).any() for pl in plates):
+        return plates
+    sizes = [float(np.nanmedian(pl.radius_px[pl.conf > 0.5])) for pl in plates]
+    where = [float(np.nanmedian(pl.xy_px[pl.conf > 0.5, 0])) for pl in plates]
+    out = []
+    for i, pl in enumerate(plates):
+        assert pl.aspect is not None
+        ok = (pl.conf > 0.5) & np.isfinite(pl.aspect) & np.isfinite(pl.xy_px).all(axis=1)
+        long, short = pl.radius_px, pl.aspect * pl.radius_px
+        # the radius is half the box's longer side, which is its width once enough sleeve is in it
+        lying = np.abs(np.log(np.where(ok, short, 1.0) / sizes[i])) < np.abs(np.log(np.where(ok, long, 1.0) / sizes[i]))
+        half = np.where(lying, long, short)
+        nearer = sizes[i] >= sizes[1 - i]
+        off_floor = ok & (pl.xy_px[:, 1] < np.percentile(pl.xy_px[ok, 1], 95) - sizes[i]) if ok.any() else ok
+        frames = off_floor if off_floor.sum() >= 20 else ok
+        if not frames.any():
+            out.append(pl)
+            continue
+        own = float(np.percentile(half[frames], 20 if nearer else 50))  # the plate's own half width
+        outward = np.sign(where[i] - where[1 - i])
+        shift = outward * (own - half)  # keeps the inner edge
+        shift = np.where(half < own, -shift, shift) if not nearer else shift  # keeps the outer edge
+        xy = pl.xy_px.copy()
+        xy[ok, 0] += shift[ok]
+        out.append(BarTrack(xy, pl.radius_px, pl.conf, pl.aspect, shaft_px=pl.shaft_px))
+    return out
+
+
 def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, carried_conf: float = 0.35) -> BarTrack:
     """One bar track from one or two plate tracks plus the hands.
 
@@ -450,6 +488,7 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
     is nothing else to anchor it to, so the bar is at (plate - its offset from the grip).
     Frames with no plate fall back to the wrists alone.
     """
+    plates = without_sleeve(plates)
     grip = _grip(pose)
     n = len(grip)
     with warnings.catch_warnings():
@@ -508,6 +547,9 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
             if seen.sum() < 5:
                 continue
             slow = _slow_offset(np.where(seen[:, None], at, np.nan), grip, half=half)
+            if not sized:  # perspective changes it with height up the picture, not across: there a slower one keeps the
+                #            wrists' wandering out of the forward travel
+                slow[:, 0] = _slow_offset(np.where(seen[:, None], at, np.nan), grip, half=int(4 * fps))[:, 0]
             est[i, seen] = at[seen] - slow[seen]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
@@ -564,9 +606,23 @@ def fuse_with_hands(plates: list[BarTrack], pose: PoseTrack, fps: float = 30.0, 
         if both.sum() >= 5:
             sep_m = float(np.median(np.abs(plates[0].xy_px[both, 0] - plates[1].xy_px[both, 0]))) * 0.225 / r
             aspect = min(aspect, float(np.cos(np.arcsin(np.clip(sep_m / PLATE_SEPARATION_M, 0.0, 1.0)))))
+    elif len(plates) == 1 and np.isfinite(r):
+        # The same from one plate and the hands, which are half as far apart. A box with the bar's sleeve
+        # in it is nearly square from any angle, and its shape alone would pass for a side-on view.
+        held = np.isfinite(plates[0].xy_px[:, 0])
+        for s in "lr":
+            held &= np.isfinite(pose.point(f"{s}_wrist")[:, 0])
+        if held.sum() >= 5:
+            out_m = float(np.median(np.abs(plates[0].xy_px[held, 0] - grip[held, 0]))) * 0.225 / r
+            aspect = min(aspect, float(np.cos(np.arcsin(np.clip(2 * out_m / PLATE_SEPARATION_M, 0.0, 1.0)))))
     ends = _bar_ends(xy, from_middle, gain) if rigid else None
+    pair, side = None, 0
+    if rigid:
+        first = int(np.argmin(gain))  # brought to the middle of the bar, the nearer plate shrinks
+        pair = np.stack([plates[first].xy_px, plates[1 - first].xy_px], axis=1)
+        side = int(np.sign(np.nanmedian(pair[both, 0, 0] - pair[both, 1, 0])))
     return BarTrack(xy_px=xy, radius_px=np.full(n, r), conf=conf, aspect=np.full(n, aspect), ends_px=ends, shaft_px=shaft,
-                    at_lifter=bool(rigid or sized))
+                    at_lifter=bool(rigid or sized), plates_px=pair, near=side)
 
 
 def _bar_ends(middle: np.ndarray, from_middle: list[np.ndarray], gain: list[float]) -> np.ndarray:

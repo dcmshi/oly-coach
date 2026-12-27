@@ -44,7 +44,10 @@ def summary_figure(res: Result, path: str | Path, title: str = "") -> Path:
     shown = reps[: len(SERIES)]
     for r, colour in zip(shown, SERIES):
         s = slice(r.start, r.end + 1)
-        x, y = (k.x[s] - k.x[r.start]) * 100, (k.y[s] - k.y[r.start]) * 100
+        if r.path:  # as measured from: the camera's tilt, its angle and the lifter's own shift sideways taken out
+            x, y = np.array(r.path["forward_m"]) * 100, np.array(r.path["height_m"]) * 100
+        else:
+            x, y = (k.fwd[s] - k.fwd[r.start]) * 100, (k.y[s] - k.y[r.start]) * 100
         ax_path.plot(x, y, color=colour, linewidth=2, label=f"Rep {r.index}", solid_capstyle="round")
         ax_path.plot(x[0], y[0], "o", color=colour, markersize=8, markeredgecolor="#ffffff", markeredgewidth=2)
     ax_path.axvline(0, color=AXIS, linewidth=1, linestyle=(0, (4, 3)))
@@ -52,6 +55,11 @@ def summary_figure(res: Result, path: str | Path, title: str = "") -> Path:
     ax_path.set_xlabel("horizontal from start (cm)   ← toward lifter | away →", color=INK2, fontsize=9)
     ax_path.set_ylabel("height from start (cm)", color=INK2, fontsize=9)
     ax_path.set_title("Bar path", color=INK, fontsize=12, loc="left", fontweight="bold")
+    how = res.analysis.horizontal
+    if how.get("quality") in ("approximate", "left_out"):
+        margin = how.get("margin_overhead_m", 0.0) * 100
+        ax_path.set_title(f"±{margin:.0f} cm forward or back, filmed {how['angle_deg']:.0f}° off side-on" if how["quality"] == "approximate" else
+                          "forward and back not reliable from this angle", color=INK2, fontsize=9, loc="right")
     if len(shown) > 1:
         ax_path.legend(frameon=False, fontsize=9, labelcolor=INK2, loc="best")
     if len(reps) > len(SERIES):

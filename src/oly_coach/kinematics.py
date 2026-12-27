@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
+from .camera import Camera
 from .signal import CUTOFF_HZ, angle_deg, despike, fill_gaps, from_vertical_deg, residual_cutoff, smooth
 from .types import BarTrack, PoseTrack
 
@@ -32,10 +33,28 @@ class BarKinematics:
     view_aspect: float = 1.0
     cutoff_hz: float = CUTOFF_HZ  # low-pass applied to the bar path
     residual_cutoff_hz: float | None = None  # what residual analysis of the vertical path would choose
+    fwd: np.ndarray = field(default_factory=lambda: np.empty(0))  # (N,) m, + = forward: x with the camera's tilt and
+    #                 viewing angle taken out. The same as x when neither is known. Measured from; x is for drawing
+    camera: Camera | None = None  # the camera's tilt, if the room showed it
+    near: int = 0  # +1 the nearer plate is on the right of the picture, -1 on the left, 0 not known
+
+    def __post_init__(self) -> None:
+        if not len(self.fwd):
+            self.fwd = self.x
 
     @property
     def speed(self) -> np.ndarray:
         return np.hypot(self.vx, self.vy)
+
+    @property
+    def off_side(self) -> float:
+        """How far the camera is from side-on, in radians."""
+        return float(np.arccos(np.clip(self.view_aspect, 0.0, 1.0)))
+
+    @property
+    def sideways_lever(self) -> float:
+        """How many metres forward the bar seems to go for each metre it moves toward the nearer plate."""
+        return self.near * self.facing * float(np.tan(self.off_side))
 
 
 def metres_per_pixel(bar: BarTrack, plate_diameter_m: float = PLATE_DIAMETER_M) -> float:
@@ -76,6 +95,7 @@ def bar_kinematics(
     facing: int = 1,
     m_per_px: float | None = None,
     max_gap_s: float = 0.5,
+    camera: Camera | None = None,
 ) -> BarKinematics:
     scale = m_per_px or metres_per_pixel(bar)
     raw = bar.xy_px.astype(float).copy()
@@ -88,8 +108,10 @@ def bar_kinematics(
     origin = xy[np.argmax(valid)]
     # The plate face lies in the plane the bar moves in, so when the camera is off to one
     # side, horizontal travel is foreshortened by the same ratio as the plate's width.
-    x = (xy[:, 0] - origin[0]) * scale * facing / bar.view_aspect()
+    aspect = bar.view_aspect() if camera is None else _true_aspect(bar, xy, camera)
+    x = (xy[:, 0] - origin[0]) * scale * facing / aspect
     y = -(xy[:, 1] - origin[1]) * scale
+    fwd = _forward(xy, origin, scale, facing, aspect, bar.near, camera) if camera is not None else x
     return BarKinematics(
         t=np.arange(len(x)) / fps,
         x=smooth(x, fps),
@@ -102,8 +124,41 @@ def bar_kinematics(
         valid=valid,
         m_per_px=scale,
         facing=facing,
-        view_aspect=bar.view_aspect(),
+        view_aspect=aspect,
+        fwd=smooth(fwd, fps),
+        camera=camera,
+        near=bar.near,
     )
+
+
+def _true_aspect(bar: BarTrack, xy: np.ndarray, camera: Camera) -> float:
+    """The cosine of the angle between the camera's axis and the bar.
+
+    The plates' spacing and shape tell the angle between the bar and the line of sight to it. The two
+    differ by how far to one side of the picture the lifter is, some 5 degrees at a quarter of the way out.
+    """
+    seen = np.clip(bar.view_aspect(), 0.0, 1.0)
+    if not bar.near:
+        return float(seen)
+    to_side = float(np.arctan(np.median(camera.level(xy)[bar.conf > 0.5, 0]) / camera.focal)) if (bar.conf > 0.5).any() else 0.0
+    angle = np.arcsin(np.sqrt(1.0 - seen ** 2) * np.cos(to_side)) - bar.near * to_side
+    return float(np.clip(np.cos(np.clip(angle, 0.0, np.pi / 2)), 0.3, 1.0))
+
+
+def _forward(xy: np.ndarray, origin: np.ndarray, scale: float, facing: int, aspect: float, near: int, camera: Camera) -> np.ndarray:
+    """(N,) metres the bar has gone forward from `origin`, for a level bar seen from any angle.
+
+    Seen by a level camera, a point X to the right and Z away is at X / Z across the picture. The
+    lifter's forward direction is square to the bar: (cos a, +-sin a) in X and Z with the camera a off
+    side-on, so a bar that starts at (X0, Z0) and goes s forward is seen at (X0 + s cos a) / (Z0 +- s sin a),
+    and s follows from where it is seen. Going forward also brings it nearer the lens or takes it
+    farther away, which matters a little when the lifter is not in the middle of the picture.
+    """
+    across = camera.level(xy)[:, 0] / camera.focal
+    start = float(camera.level(origin)[0]) / camera.focal
+    away = scale * camera.focal
+    ahead = facing * near * float(np.sqrt(1.0 - aspect * aspect))
+    return away * (across - start) / (facing * aspect - across * ahead)
 
 
 @dataclass
