@@ -59,17 +59,17 @@ Checked, and not the cause:
   more.
 - **The assumed focal length.** Both workers assume the longer image side (1920 px). Fitting the
   cameras to the motion capture gives roughly 2200 to 3700 px, and level to within 4°. With 2700 px
-  the trunk error at the bottom shrinks by about 1° (144 frames, all recordings). GEM-X gained 1 to
-  2° on the one recording tried.
+  the trunk error at the bottom shrinks by about 1° from the half-profile and the front and not at
+  all from the side (144 frames, all recordings). GEM-X gained 1 to 2° on the one recording tried.
 - **Running the body decoder only.** The publisher's full pipeline, with the hand decoders, moves the
-  trunk by 0.2° or less (same 144 frames).
+  trunk at the bottom by 0.2° or less (same 144 frames).
 
 What is left is common to both models: the more the lean points along the line of sight, the more of
 it they miss. The motion capture is not perfect either: its own standing trunk angle runs from about
 −10° to +13° between people, which neither model follows, and which is part of the 6 to 8° left from
 the side.
 
-**A lead that does better than either model.** The camera is level, so the height of the trunk in the
+**A lead that does better than either model.** With a level camera, the height of the trunk in the
 image (hip to shoulder, from the 2D keypoints) shrinks with the cosine of its lean whichever way the
 person faces. Taking standing as zero, for the same 108 squats at the bottom:
 
@@ -81,8 +81,8 @@ person faces. Taking standing as zero, for the same 108 squats at the bottom:
 
 Bias, with the mean absolute error in brackets; all three zeroed on the same standing frames, so the
 model columns differ a little from the table above. It is unsigned, blind to small leans, and fails
-when the lifter moves towards the lens or lifts the shoulders: in the clean it read 0° in the catch,
-where both models read about 21°. It would need work before the analysis could use it.
+when the lifter moves towards the lens or lifts the shoulders: in the clean it read 0 to 6° in the
+catch, where both models read 21 to 23°. It would need work before the analysis could use it.
 
 ## Lifts with a bar
 
@@ -100,8 +100,9 @@ says whether the models are steady and agree.
 - Projected into the image, SAM 3D Body's joints land closer to the 2D keypoints (shoulder 0.7 to
   1.1% of the lifter's height against 1.4 to 1.9%, ankle 0.6 to 0.7% against 1.3 to 1.7%; hips about
   the same, 2.0 to 2.3%), and its left and right legs differ less (3.0 to 5.4° against 3.5 to 7.0°).
-- The image-plane angles are no referee here: at these camera angles they are off by more than the
-  models differ.
+- The image-plane knee angle at the bottom of the squats is within 5° of both models, so it does not
+  separate them. On the motion capture set it was 24° off from the half-profile, so it is a weak
+  referee at these camera angles anyway.
 
 ## Running it
 
@@ -111,11 +112,20 @@ to be patched: no CUDA-only operators, no detectron2, no detector, segmenter or 
 weights. `pytorch-lightning`, `yacs`, `timm`, `roma`, `einops` and `braceexpand` are needed only
 because the model code imports them. MIOpen prints warnings about missing tuning files; harmless.
 
-Two of about 25 runs died with `hipErrorLaunchFailure`, each at the moment Windows logged a GPU timeout
+Two of about 30 runs died with `hipErrorLaunchFailure`, each at the moment Windows logged a GPU timeout
 (LiveKernelEvent 141). The GPU was shared with training jobs, and the same event was logged on this
 machine long before this model was installed. Running again worked.
 
-SPEED
+| | GEM-X | SAM 3D Body |
+| --- | --- | --- |
+| Per frame, batch 8 | about 0.1 to 0.3 s | 0.07 to 0.33 s, 0.12 s typical |
+| Whole run, two clips of 694 frames, one model after the other | 211 s, 287 s | 81 s, 151 s |
+| Whole run, one clip of 240 frames, alternating, twice | 148 s, 196 s | 134 s, 161 s |
+| Peak GPU memory | 5.1 GiB (its README) | 3.4 GiB |
+| Disk: environment + weights + source | 5.2 + 3.4 + 0.1 GB | 4.6 + 2.3 + 0.05 GB |
+
+The GPU was shared throughout, so take the times as "not slower", not as a ratio. Loading takes 7 to
+10 s, and over a minute at worst when the machine is busy or the files are not in the disk cache.
 
 ```bash
 uv venv --no-config experiments/.venv-sam3d --python 3.12
@@ -161,5 +171,5 @@ is Apache-2.0 and its weights download without an account.
 
 ## Not tested
 
-The DINOv3 weights (Meta's own table puts them within about 1 mm of ViT-H), prompting the model with
+The DINOv3 weights (Meta's own table puts them within 1.5 mm of ViT-H), prompting the model with
 the 2D keypoints or a mask, CPU, NVIDIA, Linux.

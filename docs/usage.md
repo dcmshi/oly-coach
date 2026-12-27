@@ -395,6 +395,10 @@ uv run oly-coach batch path/to/session --body3d
   always reading the joint as straighter than it was. Trunk lean is the weak spot: at the bottom of
   the squat the 3D pass read the trunk 8° (side), 11° (half-profile) and 16° (front) more upright
   than it was. Treat trunk findings with care.
+- Another model was tried for the trunk and is not offered. Meta's SAM 3D Body, on the same 108
+  squats, read the knee, hip and ankle 1 to 2° closer (3.9°, 4.2° and 3.6°) but the trunk no better:
+  10.9° too upright at the bottom on average, against 11.4°. Its weights also need Meta's approval
+  for each user. See `experiments/sam3d_body/README.md`.
 - Limits: the model takes the camera to be level and assumes its focal length, and it has not been
   checked on lifts with a bar and plates in front of the body. The report says when these angles
   are in use and gives the mean left-right difference as a sanity check.

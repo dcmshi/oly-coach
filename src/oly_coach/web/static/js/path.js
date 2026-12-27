@@ -42,7 +42,7 @@ export class Track {
     const k = Math.min(this.x.length - 2, Math.floor(i)), part = i - k;
     return [this.x[k] + part * (this.x[k + 1] - this.x[k]), this.y[k] + part * (this.y[k + 1] - this.y[k])];
   }
-  partOf(i) { return this.parts.findLastIndex((p) => i >= p.from); }
+  partOf(i) { return this.parts.find((p) => i >= p.from && i <= p.to); } // none between a clean and its jerk
 
   // The furthest forward and back up to the catch, from the start of this part. The report's own numbers where it has them.
   extremes(part) {
@@ -215,15 +215,16 @@ export class PathView {
     const i = frame === null || !this.track ? null : this.track.indexAt(frame);
     node?.setAttribute("visibility", i === null ? "hidden" : "visible");
     if (i === null) return null;
-    const part = this.track.parts[this.track.partOf(i)], c = this.columns.find((k) => k.part === part), [x, y] = this.track.point(i);
-    if (!c) { node.setAttribute("visibility", "hidden"); return null; } // on the part that is not drawn
+    const part = this.track.partOf(i), c = this.columns.find((k) => k.part === part), [x, y] = this.track.point(i);
+    if (!c) { node.setAttribute("visibility", "hidden"); return null; } // on a part that is not drawn
     node.setAttribute("cx", c.x(x - c.x0).toFixed(1));
     node.setAttribute("cy", c.y(y).toFixed(1));
     return [x - c.x0, y];
   }
   show(frame) {
     const at = this.place(this.head, frame);
-    this.now.textContent = at ? this.says(at) : "";
+    const between = !at && this.track && this.track.indexAt(frame) !== null;
+    this.now.textContent = at ? this.says(at) : between ? "between the lifts" : "";
   }
   mark(frame) { this.place(this.ghost, frame); } // what the pointer is on, here or in the charts
   says([x, y]) { return !Math.round(100 * x) && !Math.round(100 * y) ? "at the start" : `${way(x)}, ${cms(y)} cm ${y < -0.005 ? "down" : "up"}`; }
@@ -262,7 +263,7 @@ export class PathView {
       svg.classList.toggle("on-path", on);
       player.tell("hover", on ? frame : null);
       if (!on) { hideTip(); return; }
-      const c = this.columns.find((k) => k.part === this.track.parts[this.track.partOf(near.i)]), [x, y] = this.track.point(near.i);
+      const c = this.columns.find((k) => k.part === this.track.partOf(near.i)), [x, y] = this.track.point(near.i);
       showTip(e.clientX, e.clientY, h("b", null, this.says([x - c.x0, y])), `${clock(player.timeOf(frame))}, frame ${frame}`);
     });
     const end = () => { held = null; };

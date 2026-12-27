@@ -70,7 +70,7 @@ function tile(clip, position, fastest, by) {
     : h("p", { class: "set-none" }, "No rep found"),
   h("div", { class: "set-foot", "aria-hidden": "true" },
     h("span", { class: "speed" }, best ? best.toFixed(2) : ""),
-    h("span", { class: `flag${clip.unreliable || raised[0]?.[1] === "fault" ? " fault" : ""}` }, clip.unreliable ? "Unreliable" : flags.length ? flag(flags[0]) + (flags.length > 1 ? ` +${flags.length - 1}` : "") : "")),
+    h("span", { class: `flag${clip.unreliable || raised[0]?.[1] === "fault" ? " fault" : ""}` }, h("span", null, clip.unreliable ? "Unreliable" : flags.length ? flag(flags[0]) : ""), !clip.unreliable && flags.length > 1 ? h("small", null, `+${flags.length - 1}`) : null)),
   clip.tags.length ? h("p", { class: "set-tags", "aria-hidden": "true" }, clip.tags.map((t) => h("span", { class: "tag" }, t))) : null);
   const tell = () => {
     const box = node.getBoundingClientRect();

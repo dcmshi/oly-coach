@@ -1,8 +1,8 @@
 # Web UI
 
 A page for analysing clips and looking through the results: every clip of a session on one sheet, and
-for each clip the video, a 3D figure, the bar's height and speed, and the coaching, all following one
-timeline.
+for each clip the video, the bar's path from the side, its height and speed, a 3D figure if there is one, and
+the coaching, all following one timeline.
 
 ```
 uv run oly-coach serve --open                                  # the runs/ folder; drop videos on the page to analyse them
@@ -88,7 +88,9 @@ everything to a folder, and pressing a tag shows only the clips that have it. Se
 were filmed when their videos say so, otherwise by set number and load.
 
 Choose a lift to see only that one, with a chart of any of its metrics set by set (peak bar speed to
-begin with). Clips without results are listed at the end of their section with the reason.
+begin with). The metrics of the bar's path are among them, with the margin they are good to; sets filmed from
+where the path cannot be told are left empty. Under `The whole set` is how much the reps of a set differ from
+each other, which has one dot per set. Clips without results are listed at the end of their section with the reason.
 
 **Several at once.** Press `Choose clips`, then the clips, or all of a section. A bar at the bottom adds a tag
 to them, removes one they share, or puts them in a session.
@@ -138,25 +140,58 @@ what is still to come. Click the video to play or pause.
 
 On `keyframes.jpg`, `overlay.mp4` and in the Rerun viewer the third one is amber. Here amber means a warning.
 
-**3D.** Drag to turn it, scroll to zoom, double-click to reset. What it shows depends on the run, and
-the caption says which it is:
+**Beside the video** is one of these, chosen with the buttons at its top left. The page opens on the body model if
+there is one, else on the bar path if there is one, and after that on whatever you chose last. The button at the top right (or B)
+makes it larger, in the place of the charts.
 
 | view | when | what it is |
 |---|---|---|
+| Bar path | The clip has reps | The bar from the side, to scale: [see below](#the-bar-path) |
 | Body model | The run has `body3d.npz` (`--body3d`) | A 3D figure estimated from the one camera, during lifts only. `Side` turns it square to the bar, whatever angle the clip was filmed from. The bar is drawn through the wrists, not measured |
-| Flat sketch | Always | The 2D tracking stood upright, with the other reps' bar paths behind it. It has no depth |
+| Flat sketch | The run has no body model | The 2D tracking stood upright, with the bar as the camera saw it. It has no depth |
 | Point cloud | The run has `scene.rrd` (`--cloud`) | The room and the lifter, thinned from the viewer recording. For looking, not measuring |
+
+The last three can be turned: drag, scroll to zoom, double-click to reset.
 
 **Timeline.** The strip is the whole clip with its reps. The charts below show the current rep, or the
 whole clip. Click or drag anywhere on them to go there; click an event's name to go to that frame. The
 speeds and heights are the ones the report was computed from.
 
 **Coaching.** Notes that limit what to believe come first: on red if the numbers cannot be trusted, on
-amber if some of them may be off, and on grey for the camera angle, which concerns nearly every clip. Then the reps, the findings for the
-rep under the cursor (most serious first, each with its reference and source), and every metric for
-all reps side by side. A vision model's check is shown if there is one. Whether distances and speeds
+amber if some of them may be off, and on grey for the camera angle, which concerns nearly every clip. Then the reps, and with
+three or more of a kind how alike their bar paths are; the findings for the rep under the cursor (most serious
+first, each with its reference and source); and every metric for all reps side by side. A finding that starts
+with `Too close to call` is not a warning: the value is nearer to its limit than can be measured from that
+camera angle. A vision model's check is shown if there is one. Whether distances and speeds
 were scaled from the plate or from the lifter's height, and by how much the two differ, is with the
 scale warning if there is one, and otherwise under `About this clip`.
+
+### The bar path
+
+How far forward or back the bar went (across) against its height (up), on the same scale both ways, in
+centimetres. The vertical line goes through where the bar started. Forward is the way the lifter faces in the
+video.
+
+| drawn as | meaning |
+|---|---|
+| Thick line | The bar is being driven up |
+| Thin line in the same colour | It is still rising after its peak speed |
+| Dotted line | It is coming down |
+| Thin grey line | The lifter is standing up with it |
+| Shaded band | How far off the path can be, as the analysis states it: two standard errors, wider overhead |
+| Faint grey lines | The other reps, moved to start at the same point |
+| Horizontal lines | The furthest forward and the furthest back it went before the catch, or in the whole of a squat |
+| Filled dot | Where it was caught, turned (squat) or finished (push press) |
+
+- The ring is the bar now. Pointing at the charts shows that moment on the path, and the other way round. Press
+  the path to go there, or drag along it.
+- A clean and jerk is two paths, each from its own start. They are drawn side by side when the panel is large
+  enough, and otherwise the one under the cursor is.
+- If the clip was filmed from where forward and backward cannot be told, there is no path, and the panel says
+  why. The metrics that depend on it are left out of the table too; `report.md` still lists them.
+- Runs made before paths were kept have none until they are analysed again.
+
+What the margin and the reasons rest on is in [Metrics](metrics.md) and [How it works](how-it-works.md#what-is-reported).
 
 ### Keys
 
@@ -169,6 +204,7 @@ scale warning if there is one, and otherwise under `About this clip`.
 | L | Repeat the current rep |
 | − + | Slower or faster (0.1, 0.25, 0.5, 1×) |
 | Z | Charts: this rep or the whole clip |
+| B | Bar path or figure larger, without the charts |
 | [ ] | Previous or next clip of the day |
 | Ctrl+Z | Take back the last change to a clip's details |
 | Esc | Back to all clips |
@@ -237,7 +273,7 @@ with no build step.
 | address | returns |
 |---|---|
 | `/api/overview` | Every clip, and the clips without results |
-| `/api/clip?id=` | A run's analysis, notes, review and files. `id` is the run folder relative to the root |
+| `/api/clip?id=` | A run's analysis, notes, review and files. `id` is the run folder relative to the root. `forward` is `horizontal` of `analysis.json`; for an older run it is worked out from the notes and marked `old` |
 | `/api/frames?id=` | Tracking, bar height and speed, and 3D joints, per frame (format in `tracks.py`) |
 | `/api/video?id=` | Codec, size and the time of every frame |
 | `/api/preview?id=` | `POST` starts the H.264 copy, `GET` says how far it is |

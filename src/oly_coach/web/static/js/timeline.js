@@ -156,8 +156,8 @@ export class Timeline {
     for (const e of events) e.wide = ruler.measureText(event(e.name)).width + 11;
     let taken = 0; // how far right the names placed so far reach
     for (let i = 0; i < events.length;) {
-      let end = i + 1;
-      while (end < events.length && events[end].x < events[end - 1].x + events[end - 1].wide) end++;
+      let end = i + 1, reach = events[i].x + events[i].wide;
+      while (end < events.length && events[end].x < reach) { reach = Math.max(reach, events[end].x + events[end].wide); end++; }
       const bunch = events.slice(i, end);
       let left = Math.floor(bunch.length / 2);
       while (left && Math.min(...bunch.slice(0, left).map((e) => e.x - e.wide)) < taken) left--;

@@ -102,13 +102,13 @@ export function value(m, v, withUnit = false) {
 }
 
 const FLAGS = {
-  bar_away_off_floor: "Bar away off floor", bar_loop_forward: "Bar swung forward", caught_forward: "Caught forward", small_loop: "Small loop",
-  slow_pull: "Slow pull", large_drop: "Large drop", early_arm_bend: "Early arm bend", hips_rise_early: "Hips rise early", jump_forward: "Jumped forward",
+  bar_away_off_floor: "Away off floor", bar_loop_forward: "Forward loop", caught_forward: "Caught forward", small_loop: "Small loop",
+  slow_pull: "Slow pull", large_drop: "Large drop", early_arm_bend: "Early arm bend", hips_rise_early: "Hips rise early", jump_forward: "Feet forward",
   press_out: "Press-out", missed_lockout: "Missed lockout", jerk_dip_deep: "Deep dip", jerk_dip_forward: "Dip forward", jerk_slow_reversal: "Slow dip turn", jerk_weak_drive: "Weak drive",
   sticking_point: "Sticking point", bar_path_drift: "Bar drift", depth_high: "High squat", hips_shoot_up: "Hips shoot up",
   // These are remarks, never warnings, so far
   path_deviation: "Bar path", bar_over_foot: "Bar over the foot", bar_turn: "Bar turned", bar_sweep: "Sweep toward you", bar_path: "Bar path", trajectory_type: "Bar path type",
-  jump_back: "Jumped back", pull_speed: "Pull speed", drop: "Drop to the catch", jerk_dip_shallow: "Shallow dip", jerk_drive: "Drive", press_dip: "Dip", press_dip_forward: "Dip forward",
+  jump_back: "Feet back", pull_speed: "Pull speed", drop: "Drop to the catch", jerk_dip_shallow: "Shallow dip", jerk_drive: "Drive", press_dip: "Dip", press_dip_forward: "Dip forward",
   press_reversal: "Turn of the dip", press_drive: "Drive", depth: "Depth", depth_borderline: "Close to parallel", torso_forward: "Trunk forward",
 };
 export const flag = (code) => FLAGS[code] ?? tidy(code);
