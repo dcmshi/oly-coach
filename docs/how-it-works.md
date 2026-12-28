@@ -93,7 +93,9 @@ What is tracked is the plate at the end of the bar, not the bar itself.
 
 - The expected plate radius in pixels is `0.225 m / 1.70 m × standing height in pixels`. Standing height
   comes from `stature_px` (ankles to head, frames where the lifter is upright at their usual spot).
-  Radii from 0.6 to 1.6 times that are allowed.
+  Radii from 0.5 to 2.3 times that are allowed for the learned detector, and from 0.6 to 1.6 times for ellipse
+  fitting, where every round thing in the room is a candidate. The range is wide because the plates are 0.7 m to
+  either side of the lifter: filmed from the side at 1.5 to 2 m, the nearer one looks 1.5 to 1.9 times its size there.
 - The wrists say where the bar is. Candidates far from the hands (3.5 expected radii) are not considered.
 
 Without pose, the whole frame is searched for radii between 4% and 22% of the frame height.
@@ -138,7 +140,7 @@ peaks above 0.3 become boxes.
 
 Each box becomes a candidate in the same format: half the longer side is the radius, the ratio of the
 sides is the aspect, and the confidence is `0.5 + 0.5 × heatmap score`. A box that overlaps (IoU above
-0.5) a plate the detector finds in the background image is flagged `static`. The size and
+0.5) a plate the detector finds in the background image is flagged `static`. The size (the wider range) and
 distance-from-hands limits from the prior apply as before.
 
 No model is shipped or published. You train one on your own footage: see
@@ -156,6 +158,10 @@ model that is present.
   plate-like they look.
 - "Not visible" has a fixed cost, so a frame with only poor candidates is left empty.
 
+For the learned detector this is done twice, for candidates of the usual size (0.6 to 1.6 times the expected one) and
+for all, and the longer track is taken. A track that starts on small plates parked on a rack would otherwise
+stay with that size.
+
 `_link_refined` links twice. The first pass settles on a plate size for the clip. The second pass keeps
 only candidates within about 25% of that size. `drop_inconsistent` then removes detections whose offset
 from the grip disagrees with their neighbours in time by more than 0.6 plate radii.
@@ -166,7 +172,10 @@ Off side-on, both plates are visible, one each side of the hands, and each is hi
 `track_bar` therefore links three tracks: all candidates, candidates left of the grip, and candidates
 right of the grip. A side track counts if it has a plate in at least 8% of frames and the plate
 actually travels (by more than half a plate radius; a plate parked on a rack never moves). If both
-sides give a track, both are used. Otherwise the single best track is used.
+sides give a track, and together they cover at least half as many frames as the single best one, both are
+used. Otherwise the single best track is used. The coverage test is for the view from the side: there the near plate
+is in front of the hands, on neither side of them, and what shows left and right is the far plate now and then. Two
+such tracks used to replace a single one that had the plate in nearly every frame.
 
 `fuse_with_hands` combines the plate tracks with the wrists:
 
@@ -198,10 +207,14 @@ sides give a track, both are used. Otherwise the single best track is used.
   keypoints are the least reliable thing in the picture once the arms are overhead and seen from
   behind; anchored to them, the bar showed at shoulder height under a bar that was overhead.
 - With one plate, the bar is the scaled plate minus its offset from the grip (midpoint of the
-  wrists). When the scale was found, that offset is fixed, so it is the median over the whole clip.
-  When it was not, the offset up the picture changes with height and is median-filtered over about a
-  second; across the picture it does not, and is filtered over eight, so that the path does not take on the
-  wrists' wandering.
+  wrists), the median over the whole clip. So the path is the plate's, and the hands only say where along
+  the bar to draw it. The wrists need not be seen in a frame that has the plate. When the scale at the
+  hands was not found, the plate stays at its own depth and keeps its own radius: measured in plate radii the path is
+  the same, and `at_lifter` is false, so the plate's scale is used and not the lifter's height. The offset used to follow
+  the wrists over a second in that case, which made the bar go where the wrist keypoints went. From the side,
+  where the plate hides the hands, they are often wrong or missing at the bottom of a squat.
+- With two plates that do not keep their distance (one of them is something else), each is tied to the hands by an
+  offset that is median-filtered over about a second up the picture and over eight across it.
 - With two plates the two estimates are averaged.
 - Frames with a plate carry the detector's confidence. Frames without one are filled in two ways, both
   with confidence 0.35:
@@ -210,7 +223,8 @@ sides give a track, both are used. Otherwise the single best track is used.
     for example), so dropping a wrist sample into a plate-based path would look like the bar stalling.
   - Longer gaps, and the frames before the first and after the last detection, follow the grip,
     median-filtered over five frames. A correction is added: the difference between the plate-based
-    path and the grip at the edges of the gap, interpolated across it (gaps up to 1.5 s). The path
+    path and the grip at the edges of the gap, interpolated across it (gaps up to 1.5 s, or of any length
+    with one plate whose scale at the hands is not known). The path
     therefore has no step where plate tracking drops out or resumes.
   - If the plate model has a shaft map (see
     [Training the plate detector](training-plate-detector.md#the-bars-shaft)), each frame also has the
@@ -219,7 +233,10 @@ sides give a track, both are used. Otherwise the single best track is used.
     wrist-based position is then moved onto that line, keeping its x and taking the height from the
     line (`height_at`), with confidence 0.45. Any standing difference between the line and the
     plate-based positions either side of the gap is carried across it. A line more than five radii
-    from the wrist-based position is ignored. Where a plate is detected the line is not used. Where the
+    from the wrist-based position is ignored. The lines of a clip are only used if they agree with the plates:
+    in at least ten frames that have both, and in 90% of those, the line has to be within 0.6 plate radii of
+    where the plates put the bar, once the standing difference is taken out. The safety bars of a rack
+    fail this, because they do not move. Where a plate is detected the line is not used. Where the
     wrists are not seen either (someone is in front of the lifter), the position to look near is
     interpolated between those on either side, over gaps up to 1.5 s.
 - When both plates place the bar, the positions of its two tips are also worked out, from the middle
@@ -462,9 +479,14 @@ Events: `descent_start`, `bottom`, `peak_velocity`, `ascent_end`.
 Hand height is measured relative to the body: the height of the grip above the ankles as a fraction of
 standing height (`hands_height_rel`).
 
-The floor level is the median bar height while the lifter is set at the bar: hands below 0.25 of
-standing height and bar still (`floor_level`), in at least five frames. Otherwise, and without pose, it
-is the lowest sustained height in the clip (the 2nd percentile of bar height).
+The floor level is found for each time the bar is down (`floor_levels`): whenever the hands are below 0.2 of
+standing height, as they only are with the bar on the floor, it is the lowest the bar was then (10th
+percentile), and in between it is interpolated. A bar put down nearer the camera or farther away rests at another
+height in the picture, by 10 to 25 cm between the reps of a set filmed from close by. A level more than 35 cm from the
+clip's usual one is left out: that is the lifter bent over something else. Where the hands
+never are that low, and for telling the lifts apart, there is one level for the clip (`floor_level`): the median
+bar height with the hands below 0.25 of standing height and the bar still, in at least five
+frames. Otherwise, and without pose, it is the lowest sustained height in the clip (the 2nd percentile of bar height).
 
 The bar counts as on the floor when it is within 8 cm of that level and the hands are below 0.3 of
 standing height. Without pose the tolerance is 3 cm and there is no hand test.
