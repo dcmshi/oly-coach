@@ -13,7 +13,9 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import socket
 import sys
+import time
 import webbrowser
 from collections import OrderedDict
 from collections.abc import Callable
@@ -41,6 +43,7 @@ POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'sel
           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 CHUNK = 256 * 1024
 MOST_JSON = 64 * 1024
+DROP_S = 2.0  # how long to go on reading what a refused request still sends
 
 
 class BadRange(ValueError):
@@ -125,7 +128,17 @@ class App:
             details.change_all([(out, {"set": about})])
 
     def change(self, asked: Any) -> dict[str, Any]:
-        return {"clips": self.library.change(asked.get("clips") if isinstance(asked, dict) else None)}
+        asked = asked if isinstance(asked, dict) else {}
+        return {"clips": self.library.change(asked.get("clips"), asked.get("note")), "undo": self.library.steps()}
+
+    def rename_tag(self, asked: Any) -> dict[str, Any]:
+        asked = asked if isinstance(asked, dict) else {}
+        changed, clips = self.library.rename_tag(asked.get("from"), asked.get("to"), asked.get("note"))
+        return {"clips": clips, "changed": changed, "undo": self.library.steps()}
+
+    def undo(self) -> dict[str, Any]:
+        note, clips = self.library.undo()
+        return {"clips": clips, "note": note, "undo": self.library.steps()}
 
     def job(self, number: str) -> Job:
         job = self.queue.get(int(number)) if number.isdecimal() else None
@@ -163,11 +176,24 @@ class App:
         return video
 
 
+class Sent:
+    """What a request carries after its headers, and how much of it has not been read yet."""
+
+    def __init__(self, stream: Any, length: int | None) -> None:
+        self._stream, self.left = stream, length or 0
+
+    def read(self, n: int) -> bytes:
+        data = self._stream.read(n)
+        self.left -= len(data)
+        return data
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version, sys_version = "oly-coach", ""
     timeout = 120  # a paused player stops reading; it asks again from where it was
     app: ClassVar[App]
+    sent: Sent
 
     # ------------------------------------------------------------------------ plumbing
 
@@ -239,7 +265,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         try:
             if not self._from_here():
-                self.close_connection = True  # what it wanted to send is not read
+                self.close_connection = True
                 self._json({"error": "this server only answers to its own page"}, HTTPStatus.FORBIDDEN)
                 return
             query = {k: v[-1] for k, v in parse_qs(url.query, keep_blank_values=True).items()}
@@ -281,14 +307,35 @@ class Handler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
     def do_POST(self) -> None:
+        self.sent = Sent(self.rfile, self._length())
         self._answer({
             "/api/preview": self._start_preview,
             "/api/upload": self._upload,
             "/api/jobs": lambda _q: self._json(self.app.analyse(self._body()).view()),
             "/api/about": lambda _q: self._json(self.app.change(self._body())),
+            "/api/tags/rename": lambda _q: self._json(self.app.rename_tag(self._body())),
+            "/api/undo": lambda _q: self._json(self.app.undo()),
             "/api/jobs/cancel": lambda q: self._with_job(q, self.app.queue.cancel),
             "/api/jobs/dismiss": lambda q: self._with_job(q, self.app.queue.dismiss),
         })
+        self._drop_rest()
+
+    def _drop_rest(self) -> None:
+        """Read what the request sent and nobody wanted, as when it was refused. Closing a connection with unread data in it
+        resets it, and the browser can lose the answer; in one that stays open the rest would pass for the next request."""
+        if self.sent.left <= 0:
+            return
+        end = time.monotonic() + DROP_S
+        with contextlib.suppress(OSError):
+            self.connection.settimeout(DROP_S)
+            if self.sent.left > MOST_JSON:  # a video: say that the answer is complete, so that the browser need not send all of it
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_WR)
+            while self.sent.left > 0 and time.monotonic() < end and self.sent.read(min(CHUNK, self.sent.left)):
+                pass
+            self.connection.settimeout(self.timeout)
+        if self.sent.left > 0:
+            self.close_connection = True
 
     def _length(self) -> int | None:
         given = self.headers.get("Content-Length") or ""
@@ -300,13 +347,13 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             raise BadRequest("the request is not in the form this server expects")
         try:
-            return json.loads(self.rfile.read(length) or b"null")
+            return json.loads(self.sent.read(length) or b"null")
         except ValueError as e:
             raise BadRequest("the request is not in the form this server expects") from e
 
     def _upload(self, q: dict[str, str]) -> None:
         try:
-            self._json(intake.receive(self.app.library, q.get("name", ""), self._length(), self.rfile, modified=q.get("modified", "")))
+            self._json(intake.receive(self.app.library, q.get("name", ""), self._length(), self.sent, modified=q.get("modified", "")))
         except (NotFound, BadRequest):
             self.close_connection = True  # the rest of the file is not read
             raise

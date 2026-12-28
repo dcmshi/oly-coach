@@ -244,9 +244,20 @@ Each analysed video gets a folder with these files:
 | `overlay.mp4` | The video with skeleton, plate and bar path drawn on it (not with `--no-video`) |
 | `scene.rrd` | The viewer recording (only with `--cloud`); open with `oly-coach view` |
 | `tracks.npz` | Cached pose and bar tracks |
+| `source.json` | Where the run's video is, so that the viewer and the web page can find it |
+| `meta.json` | What you told the web page about the clip: load, date, tags, notes (only once you have) |
 | `camera.json` | The camera's roll and pitch, read from the uprights in the room, or `null` if there were too few; and its focal length, with `focal_px` if you gave one |
 
 `analyze` also prints the report to the console.
+
+To go through a folder of runs in the browser, with the video, the charts and the coaching side by side, and to
+analyse more clips from the page:
+
+```
+uv run oly-coach serve runs/session --open
+```
+
+It listens on this machine only. See [Web UI](web-ui.md).
 
 ### `report.md`
 

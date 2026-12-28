@@ -84,7 +84,9 @@ Folders and file names help but are not needed. A clip goes under
 3. the date it was recorded.
 
 `Group by` changes that to date, lift or tag. `Order` puts the newest or the oldest first, `Show` narrows
-everything to a folder, and pressing a tag shows only the clips that have it. Sets are in the order they
+everything to a folder, and pressing a tag shows only the clips that have it. While a tag is pressed,
+`Rename` beside the tags gives it another name on every clip that has it, including clips that are still to
+be analysed. If the new name is in use already the two become one tag, and the dialog says so beforehand. Sets are in the order they
 were filmed when their videos say so, otherwise by set number and load.
 
 Choose a lift to see only that one, with a chart of any of its metrics set by set (peak bar speed to
@@ -93,13 +95,19 @@ where the path cannot be told are left empty. Under `The whole set` is how much 
 each other, which has one dot per set. Clips without results are listed at the end of their section with the reason.
 
 **Several at once.** Press `Choose clips`, then the clips, or all of a section. A bar at the bottom adds a tag
-to them, removes one they share, or puts them in a session.
+to them, removes one they share, puts them in a session, or gives them a load, a date, or both: whichever of
+the two is filled in. It does not clear a load or a date; that is done on each clip.
 
 ## What a clip shows
 
 Most videos are called whatever the phone called them. Everything a folder or file name could have said
 can be typed instead, on the clip's page (press any part of the two lines at the top), with the pen on its
 tile, or before it is analysed. It is saved at once, and `Undo` or Ctrl+Z takes the last change back.
+
+**Undo.** The last 20 changes can be taken back, the newest first: press `Undo` on the line that reports a
+change, then `Undo the one before`, or keep pressing Ctrl+Z, which also works after the line has gone and
+after the page was reloaded. A change to several clips, or a renamed tag, is one step. The server remembers
+the steps, not the page, so stopping it forgets them.
 
 | field | without it |
 |---|---|
@@ -206,7 +214,7 @@ What the margin and the reasons rest on is in [Metrics](metrics.md) and [How it 
 | Z | Charts: this rep or the whole clip |
 | B | Bar path or figure larger, without the charts |
 | [ ] | Previous or next clip of the day |
-| Ctrl+Z | Take back the last change to a clip's details |
+| Ctrl+Z | Take back the last change to clips' details, then the one before, up to 20 |
 | Esc | Back to all clips |
 | ? | This list |
 
@@ -258,7 +266,8 @@ The server can write files and start processes, so it is strict about who asks a
   to, and that only if it is a video file.
 - What is typed about a clip is checked field by field and limited in length. It is written to a new file that
   then takes the place of the old one, so a failure leaves the old one whole. A change to several clips is made
-  to all of them or, if one of them is not right, to none.
+  to all of them or, if one of them is not right, to none. Taking a change back writes the same fields again,
+as they were, and nothing else.
 - An upload keeps only the last part of its name, without characters a file system minds, and is written to
   disk as it arrives. An analysis is started with a list of arguments, not a shell command, and the only options
   that can be set are the ones in the table above. None of them sends anything off the machine.
@@ -279,7 +288,9 @@ with no build step.
 | `/api/preview?id=` | `POST` starts the H.264 copy, `GET` says how far it is |
 | `/api/upload?name=` | `POST` a video as the body; returns how to name it below |
 | `/api/jobs` | The queue. `POST` `{"clip": {"where": "uploads", "videos" or "run", "path": ...}, "options": {...}, "about": {...}}` adds to it; `run` analyses a run again |
-| `/api/about` | `POST` `{"clips": [{"id": ..., "change": {...}}]}` changes what is said about clips. A change has `set`, `forget`, `add_tags`, `remove_tags` or `replace`; the answer has each clip's fields from `before` |
+| `/api/about` | `POST` `{"clips": [{"id": ..., "change": {...}}]}` changes what is said about clips. A change has `set`, `forget`, `add_tags`, `remove_tags`, `rename_tag` or `replace`; `note` says what was done, for when it is undone. The answer has each clip's fields from `before`, and `undo`: how many steps can be taken back |
+| `/api/tags/rename` | `POST` `{"from": ..., "to": ..., "note": ...}` renames a tag wherever it is. The answer has the clips as above and `changed`, which also counts clips without results |
+| `/api/undo` | `POST` takes back the last change not yet taken back: its clips, its `note`, and how many steps are left. 400 when there is none |
 | `/api/named?name=` | What a file name says |
 | `/api/jobs/cancel?job=`, `/api/jobs/dismiss?job=` | `POST` ends an analysis, or takes one that is over off the list |
 | `/media/video`, `/media/preview`, `/media/cloud`, `/media/file` | The files themselves; videos in ranges |

@@ -36,6 +36,7 @@ META = "meta.json"
 FIELDS = ("exercise", "lift", "load", "set", "date", "session", "notes", "tags")
 MOST_NAME, MOST_NOTES, MOST_TAGS, MOST_TAG = 80, 4000, 20, 40
 MOST_CLIPS = 500  # changed at once
+MOST_STEPS = 20  # changes that can be taken back, the last one first
 _SINCE_1904 = 2082844800  # seconds from the epoch of MP4 files to that of everything else
 _lock = threading.Lock()
 
@@ -163,9 +164,9 @@ def said(run: Path) -> dict[str, Any]:
 
 
 def changed(before: dict[str, Any], change: Any) -> dict[str, Any]:
-    """`before` with a change from the page: `set` fields to a value, `forget` them, `add_tags`, `remove_tags`, or
-    `replace` the lot, which is how a change is undone."""
-    if not isinstance(change, dict) or not change or set(change) - {"set", "forget", "add_tags", "remove_tags", "replace"}:
+    """`before` with a change from the page: `set` fields to a value, `forget` them, `add_tags`, `remove_tags`,
+    `rename_tag` from one name to another, or `replace` the lot, which is how a change is undone."""
+    if not isinstance(change, dict) or not change or set(change) - {"set", "forget", "add_tags", "remove_tags", "rename_tag", "replace"}:
         raise Unusable("the change is not in the form this server expects")
     if "replace" in change:
         return checked(change["replace"])
@@ -185,7 +186,19 @@ def changed(before: dict[str, Any], change: Any) -> dict[str, Any]:
         tags = [t for t in clean_tags([*after.get("tags", []), *clean_tags(change.get("add_tags", []))]) if t.casefold() not in gone]
         after.pop("tags", None)
         after |= {"tags": tags} if tags else {}
+    if "rename_tag" in change:
+        old, new = renaming(change["rename_tag"])
+        if any(t.casefold() == old.casefold() for t in after.get("tags", [])):
+            after["tags"] = clean_tags([new if t.casefold() == old.casefold() else t for t in after["tags"]])
     return after
+
+
+def renaming(given: Any) -> tuple[str, str]:
+    """(old, new) of `{"from": ..., "to": ...}`, the names tidied as tags are."""
+    names = [clean_tags([given[k]]) for k in ("from", "to")] if isinstance(given, dict) and set(given) == {"from", "to"} else []
+    if len(names) != 2 or not all(names):
+        raise Unusable("renaming a tag takes the name it has and the name it is to have")
+    return names[0][0], names[1][0]
 
 
 def write(run: Path, fields: dict[str, Any]) -> None:

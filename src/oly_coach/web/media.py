@@ -23,6 +23,9 @@ from .library import PREVIEW
 LONG_SIDE = 1280
 _FIT = (f"scale=w='if(gt(iw,ih),min({LONG_SIDE},iw),-2)':h='if(gt(iw,ih),-2,min({LONG_SIDE},ih))',"
         "pad=ceil(iw/2)*2:ceil(ih/2)*2")
+# Decoding on the graphics chip is faster, but where it is not to be had ffmpeg may stop instead of doing without:
+# the one that comes with the package does on a Linux machine without libva. So a second try is made on the processor.
+_DECODING = (["-hwaccel", "auto"], [])
 
 
 def _ffmpeg() -> str:
@@ -73,6 +76,7 @@ class Job:
     done: int = 0  # frames
     why: str = ""
     process: subprocess.Popen | None = field(default=None, repr=False)
+    stopped: bool = False  # the server is stopping: no second try
 
 
 class Previews:
@@ -105,30 +109,43 @@ class Previews:
     @staticmethod
     def _make(run: Path, video: Path, job: Job) -> None:
         part = run / (PREVIEW + ".part")
-        cmd = [_ffmpeg(), "-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", "-hwaccel", "auto",
-               "-i", str(video), "-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-vf", _FIT, "-c:v", "libx264", "-preset", "veryfast",
-               "-crf", "22", "-g", "12", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(part)]
         try:
-            job.process = proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                                  errors="replace")
-            assert proc.stdout is not None  # always a pipe
-            said = ""
-            for line in proc.stdout:
-                if line.startswith("frame="):
-                    job.done = int(line[6:].strip() or 0)
-                elif not re.match(r"\w+=", line):
-                    said = line.strip()
-            if proc.wait() != 0:
-                raise OSError(said or f"ffmpeg stopped with code {proc.returncode}")
+            why = ""
+            for decoding in _DECODING:
+                if not job.stopped:
+                    why = Previews._convert(video, part, decoding, job)
+                    if not why:
+                        break
+            if why:
+                raise OSError(why)
             part.replace(run / PREVIEW)
             job.state = "ready"
         except (OSError, ValueError) as e:
             part.unlink(missing_ok=True)
             job.state, job.why = "failed", str(e)
 
+    @staticmethod
+    def _convert(video: Path, part: Path, decoding: list[str], job: Job) -> str:
+        """Run ffmpeg once. Why it failed; empty if it did not."""
+        cmd = [_ffmpeg(), "-y", "-hide_banner", "-nostdin", "-loglevel", "error", "-progress", "pipe:1", *decoding,
+               "-i", str(video), "-map", "0:v:0", "-an", "-fps_mode", "passthrough", "-vf", _FIT, "-c:v", "libx264", "-preset", "veryfast",
+               "-crf", "22", "-g", "12", "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-f", "mp4", str(part)]
+        job.done = 0
+        job.process = proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                                              errors="replace")
+        assert proc.stdout is not None  # always a pipe
+        said = ""
+        for line in proc.stdout:
+            if line.startswith("frame="):
+                job.done = int(line[6:].strip() or 0)
+            elif not re.match(r"\w+=", line):
+                said = line.strip()
+        return "" if proc.wait() == 0 else said or f"ffmpeg stopped with code {proc.returncode}"
+
     def stop(self) -> None:
         with self._lock:
             jobs = list(self._jobs.values())
         for job in jobs:
+            job.stopped = True
             if job.process is not None and job.process.poll() is None:
                 job.process.terminate()

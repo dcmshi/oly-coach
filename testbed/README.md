@@ -277,7 +277,7 @@ with each scale the run knows: `plate`, `height` (read where you stand) and `hei
   the ratio flatters the scale. **scale off by** is the error over the travel alone: how far off speeds and distances are.
 - Lockout is read as the highest 0.3 s in which the bar stays within 2 cm, from the end of the rep to 2 s after it. The rep's
   own last event is where the bar first stops, which is often before the lifter is at full height: on the clips tried
-  the bar was a median of 2.6 cm higher shortly after.
+  the bar was a median of 2 cm higher shortly after (2 cm in snatches, 1 cm in jerks).
 - That is only taken while the feet are within 3% of the distance the lifts are done at. A step towards the
   camera with the bar overhead lifts it in the picture, by several centimetres. A rep that has no such hold is left out, and the
   count says how many were used.

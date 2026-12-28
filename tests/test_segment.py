@@ -168,6 +168,16 @@ def test_power_variant_caught_without_a_drop():
     assert r.events["catch"] == r.events["peak_height"]
 
 
+@pytest.mark.parametrize("drop, caught_at_the_top", [(0.004, True), (0.03, False)])
+def test_a_drop_of_less_than_a_centimetre_is_no_drop(drop, caught_at_the_top):
+    """Under 1 cm the catch is the top of the pull. Over it, the low point that follows."""
+    k = synth.kin(synth.pull(peak=1.3, drop=drop, finish=1.6))
+    (r,) = segment.pull_reps(k)
+    peak, catch = r.events["peak_height"], r.events["catch"]
+    assert (catch == peak) == caught_at_the_top
+    assert k.y[peak] - k.y[catch] == pytest.approx(0.0 if caught_at_the_top else drop, abs=0.003)
+
+
 def test_floor_level_without_pose_is_the_lowest_sustained_height(snatch_bar):
     k = synth.kin(snatch_bar)
     assert segment.floor_level(k) == pytest.approx(0.0, abs=0.01)
@@ -758,6 +768,19 @@ def test_a_jerk_ends_at_full_height():
     k = synth.kin(two_step_recovery())
     (r,) = segment.jerk_reps(k)
     assert r.end / FPS == pytest.approx(3.3, abs=0.15) and k.y[r.end] == pytest.approx(0.60, abs=0.01)
+
+
+@pytest.mark.parametrize("wait, stands_up", [(1.3, True), (3.2, False)])
+def test_a_jerk_held_in_the_split_before_standing_up_ends_at_full_height(wait, stands_up):
+    """Up a little out of the catch, a wait on split legs, then the rest of the way. The top is looked for for three seconds."""
+    up = 2.5 + wait
+    k = synth.kin(heights([(0, 0), (1.0, 0), (1.35, -0.17), (1.6, 0.20), (1.75, 0.37), (1.95, 0.30), (2.1, 0.30), (2.5, 0.36), (up, 0.36),
+                           (up + 0.7, 0.60)], 10.0))
+    (r,) = segment.jerk_reps(k)
+    if stands_up:
+        assert r.end / FPS == pytest.approx(up + 0.7, abs=0.15) and k.y[r.end] == pytest.approx(0.60, abs=0.01)
+    else:  # that long after it first stopped, what the bar does is no longer taken for the end of the jerk
+        assert r.end / FPS == pytest.approx(2.5, abs=0.15) and k.y[r.end] == pytest.approx(0.36, abs=0.01)
 
 
 @pytest.mark.parametrize("lift", ["jerk", "snatch"])

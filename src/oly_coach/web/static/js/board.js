@@ -1,6 +1,6 @@
 // The sessions page: a result sheet with a tile per set and a light per rep.
 
-import { labelClip, onAbout, parseTags, save, suggest } from "./about.js";
+import { labelClip, loadInputs, loadValue, onAbout, parseTags, renameTag, save, suggest } from "./about.js";
 import { overview } from "./api.js";
 import { button, h, hideTip, icon, showTip } from "./dom.js";
 import { GROUPINGS, dateText, group, inside, liftName, sessions, span } from "./groups.js";
@@ -26,6 +26,15 @@ function chooser(clips) {
   const here = clips.filter((c) => chosen.has(c.id));
   const tag = h("input", { class: "input", list: "known-tags", maxlength: "160", placeholder: "Tag", "aria-label": "Tag for the clips chosen" });
   const session = h("input", { class: "input", list: "known-sessions", maxlength: "80", placeholder: "Session", "aria-label": "Session for the clips chosen" });
+  const [amount, unit] = loadInputs("");
+  amount.placeholder = "Load";
+  amount.setAttribute("aria-label", "Load for the clips chosen");
+  const date = h("input", { class: "input", type: "date", min: "1970-01-01", max: "2100-12-31", "aria-label": "Date for the clips chosen" });
+  const both = () => { // whichever of the two is filled in, as one change
+    const load = loadValue(amount, unit), set = { ...(load ? { load } : {}), ...(date.value ? { date: date.value } : {}) };
+    const words = [load ? `load ${load.value} ${load.unit}` : "", date.value ? `dated ${dateText(date.value)}` : ""].filter(Boolean).join(", ");
+    if (words) run({ set }, `${n}: ${words}`);
+  };
   const run = (change, words) => save([...chosen].map((id) => ({ id, change })), words).catch((e) => notice(e.message));
   const common = here.length ? here.map((c) => c.tags).reduce((a, b) => a.filter((t) => b.includes(t))) : [];
   const n = plural(here.length, "clip");
@@ -34,6 +43,7 @@ function chooser(clips) {
     here.length ? [
       h("form", { onsubmit: (e) => { e.preventDefault(); const tags = parseTags(tag.value); if (tags.length) run({ add_tags: tags }, `Tagged ${n} “${tags.join("”, “")}”`); } }, tag, h("button", { class: "button" }, "Add tag")),
       h("form", { onsubmit: (e) => { e.preventDefault(); const s = session.value.trim(); if (s) run({ set: { session: s } }, `${n} put in session ${s}`); } }, session, h("button", { class: "button" }, "Set session")),
+      h("form", { onsubmit: (e) => { e.preventDefault(); both(); } }, amount, unit, date, h("button", { class: "button", title: "Gives the clips the load, the date, or both: whichever is filled in" }, "Set load, date")),
       common.length ? h("span", { class: "common" }, common.map((t) => button(`Remove the tag ${t} from ${n}`, { text: [t, " ×"], class: "tag", title: "Remove from these clips", onclick: () => run({ remove_tags: [t] }, `Tag “${t}” removed from ${n}`) }))) : null,
     ] : null,
     h("span", { class: "gap" }),
@@ -183,9 +193,10 @@ export async function board(query) {
       pickFrom("Group by", by, GROUPINGS.map(([k, name]) => [k, name.toLowerCase()]), (v) => go({ by: v === "session" ? "" : v })),
       by === "session" || by === "date" ? pickFrom("Order", newest ? "" : "oldest", [["", "newest first"], ["oldest", "oldest first"]], (v) => go({ order: v })) : null,
       folders.length > 1 ? pickFrom("Show", scope, [["", "every folder"], ...folders.map(([k, [depth, name]]) => [k, "\u00a0".repeat(depth * 3) + name])], (v) => go({ in: v })) : null,
-      button("Choose several clips", { text: "Choose clips", "aria-pressed": String(choosing), title: "Tag several clips, or put them in a session", onclick: () => { choosing = !choosing; chosen.clear(); show(); } })),
+      button("Choose several clips", { text: "Choose clips", "aria-pressed": String(choosing), title: "Tag several clips, give them a load or a date, or put them in a session", onclick: () => { choosing = !choosing; chosen.clear(); show(); } })),
     tags.length ? h("div", { class: "tag-filter", role: "group", "aria-label": "Tag" }, h("span", null, "Tags"), tags.map((t) =>
-      button(t, { text: t, class: "tag", title: null, "aria-pressed": String(t === tag), onclick: () => go({ tag: t === tag ? "" : t }) }))) : null);
+      button(t, { text: t, class: "tag", title: null, "aria-pressed": String(t === tag), onclick: () => go({ tag: t === tag ? "" : t }) })),
+    tag ? h("button", { type: "button", class: "link", onclick: () => renameTag(tag, clips, (to) => go({ tag: to })) }, `Rename “${tag}”`) : null) : null);
 
   const jobs = queue();
   const count = by === "session" ? "session" : "date";

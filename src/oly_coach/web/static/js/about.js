@@ -1,11 +1,11 @@
 // What a person says about a clip: exercise, load, set, date, session, tags, notes. Saved as soon as it is typed, and
-// each change can be taken back.
+// the last changes can be taken back, the newest first.
 
 import * as api from "./api.js";
 import { button, h } from "./dom.js";
 import { dateText, dayName, sessions } from "./groups.js";
 import { LIFTS, plural, sentence } from "./labels.js";
-import { notice } from "./notice.js";
+import { notice, undoWith } from "./notice.js";
 
 const listeners = new Set();
 export function onAbout(fn) { listeners.add(fn); return () => listeners.delete(fn); }
@@ -24,17 +24,22 @@ export function suggest(clips) {
 
 // `clips` are {id, change}; `words` say what was done, for the line that offers to undo it.
 export async function save(clips, words) {
-  const { clips: now } = await api.change(clips);
-  const tell = (list) => { for (const fn of listeners) fn(list); };
+  const { clips: now } = await api.change(clips, words);
   tell(now);
-  notice(words, async () => {
-    try {
-      tell((await api.change(now.map((c) => ({ id: c.id, change: { replace: c.before } })))).clips);
-      notice("Put back as it was");
-    } catch (e) { notice(e.message); }
-  });
+  notice(words, undo);
   return now;
 }
+const tell = (list) => { for (const fn of listeners) fn(list); };
+
+// The server keeps the last changes, each with the words it was told with. A change to many clips is one of them.
+export async function undo() {
+  try {
+    const { clips, note, undo: left } = await api.undo();
+    tell(clips);
+    notice(note ? `Taken back: ${note}` : "Put back as it was", left ? undo : null, "Undo the one before");
+  } catch (e) { notice(`${sentence(e.message)}.`); }
+}
+undoWith(undo);
 
 const parseTags = (text) => text.split(",").map((t) => t.trim().replace(/^#/, "")).filter(Boolean);
 const loadValue = (amount, unit) => (amount.value.trim() === "" ? null : { value: Number(amount.value), unit: unit.value });
@@ -237,5 +242,41 @@ export function labelClip(clip) {
   h("div", { class: "ends" }, h("button", { type: "submit", class: "button main" }, "Save"), button("Cancel", { text: "Cancel", onclick: () => dialog.close() }))));
   dialog.showModal();
 }
+
+// One name for a tag on every clip that has it. A name that is in use already takes the clips in.
+export function renameTag(tag, clips, then) {
+  dialog ??= document.body.appendChild(h("dialog", { class: "sheet-dialog", "aria-labelledby": "label-title" }));
+  const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const n = clips.filter((c) => c.tags.some((t) => same(t, tag))).length;
+  const inUse = (name) => clips.flatMap((c) => c.tags).find((t) => same(t, name) && !same(t, tag));
+  const name = h("input", { class: "input", list: "known-tags", maxlength: "40", required: true, value: tag, "aria-label": "New name" });
+  const merge = h("small", { hidden: true });
+  const problem = h("p", { class: "problem", role: "alert", hidden: true });
+  name.addEventListener("input", () => {
+    const [typed] = parseTags(name.value), other = typed && inUse(typed);
+    merge.textContent = other ? `“${other}” is in use already. These clips will have it instead, and none will have it twice.` : "";
+    merge.hidden = !other;
+  });
+  dialog.replaceChildren(h("form", { method: "dialog", onsubmit: async (e) => {
+    e.preventDefault();
+    const typed = parseTags(name.value);
+    try {
+      if (typed.length !== 1) throw new Error("a tag is one name, without commas");
+      const to = inUse(typed[0]) ?? typed[0];
+      if (to !== tag) {
+        const words = inUse(to) ? `Tag “${tag}” merged into “${to}”` : `Tag “${tag}” renamed “${to}”`;
+        const { clips: now, changed } = await api.renameTag(tag, to, words);
+        tell(now);
+        notice(`${words} on ${plural(changed, "clip")}`, changed ? undo : null);
+      }
+      dialog.close();
+      then?.(to);
+    } catch (err) { problem.textContent = `${sentence(err.message)}.`; problem.hidden = false; }
+  } }, h("h2", { id: "label-title" }, "Rename a tag"), h("p", { class: "quiet" }, `“${tag}”, on ${plural(n, "clip")}`),
+  h("div", { class: "about-form" }, h("label", { class: "row" }, h("span", null, "New name"), h("span", null, name)), merge), problem,
+  h("div", { class: "ends" }, h("button", { type: "submit", class: "button main" }, "Rename"), button("Cancel", { text: "Cancel", onclick: () => dialog.close() }))));
+  dialog.showModal();
+  name.select();
+}
 export const count = (n) => plural(n, "clip");
-export { parseTags };
+export { loadInputs, loadValue, parseTags };

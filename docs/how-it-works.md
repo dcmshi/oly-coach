@@ -482,6 +482,12 @@ A rep is found wherever the bar rises at least 0.6 m above the floor:
 Reps with a pull shorter than 0.25 s or a rise below 0.6 m are discarded. The attempt ends when the bar
 is back at the floor or the video ends.
 
+A drop of under 1 cm at the catch, of a pull or of a jerk, counts as none. Small drops do not fall into two groups: in some
+180 lifts by one lifter, drops of 0 to 4 cm are spread evenly, and a drop measured from two trackings of the same clip differs by a
+median of 1.2 mm. So a lift whose drop is within a millimetre or two of the limit can be read either way, and its catch is then 3
+or 4 frames apart. The jitter of the track is smaller than that (1 to 2 mm from frame to frame), so it does not say where
+the limit should be.
+
 ### Jerk: `_find_jerk`, `jerk_reps`
 
 `_find_jerk` looks, from a given frame, for a dip of 4 to 40 cm followed by a rise of more than 15 cm
@@ -534,8 +540,9 @@ Events: `jerk_dip_start`, `jerk_dip_bottom`, `jerk_peak_velocity`, `jerk_peak_he
 
 `jerk_end`, and `recovery_end` in a snatch, are first placed like the recovery of a clean: where the bar comes to rest and
 is not about to climb another 8 cm. In a split jerk that is often on legs still split, 2 to 5 cm short of full height. So the
-highest 0.3 s in which the bar stays within 2 cm is looked for in the two seconds after it, and the event is the
-first frame there within 1 cm of that. If nothing is more than 1 cm higher, it stays where it was.
+highest 0.3 s in which the bar stays within 2 cm is looked for in the three seconds after it, and the event is the
+first frame there within 1 cm of that. If nothing is more than 1 cm higher, it stays where it was. Three seconds, because
+some lifters wait in the split for over a second before they stand up; with two, the search ended before they held the top.
 
 A lifter who then walks towards the camera also raises the bar in the picture, by about 3 cm for every 3% they come
 nearer. That is taken out with the feet: below the horizon the ankles are as far as they are near, whatever the rest of the body
@@ -546,8 +553,15 @@ two seconds in every one of them, to draw the feet together or to walk. What the
 and cannot be told from the second. So the bar may still be 1 to 3 cm higher in the picture after `recovery_end`.
 
 Against marks made by people on 48 clean and jerks (8 sets, each filmed from the front and from the side at 30 frames a second),
-the median distance to the mark is 1 frame for the start of the dip, 3 for the catch and 12 for the end. The end was 28 frames
-off before this and is still a median of 8 early.
+the median distance to the mark is 1 frame for the start of the dip, 3 for the catch and 9 for the end. The end was 28 frames
+off before this and is still a median of 7 early. That is a difference of definition, not a lag. In the jerks where
+the event is more than 3 frames early, the bar is no more than a centimetre below where it is at the mark in 9 of 10, and a
+foot is still moving, at a median of 1 m/s at its fastest: the bar is at full height on legs that are still split, and people
+mark the hold once the feet are together and still. The first 0.2 s after the event with both ankles below 0.15 m/s is a
+median of 6 frames from the mark, as often after it as before. The event is left as the bar's, because what is measured at it is the bar's.
+
+Where the camera's tilt is not known, a lifter who walks towards the camera with the bar overhead draws the event later, by
+up to the three seconds of the search.
 
 ## 7. Lift classification
 

@@ -8,7 +8,7 @@ import math
 import os
 import re
 import threading
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +36,7 @@ VIDEO_TYPES = {  # .mov is the same container as .mp4, and browsers are fussier 
     ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/mp4", ".webm": "video/webm",
     ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".ogv": "video/ogg",
 }
-API = 3  # goes up when the page needs a newer server than the one that is running
+API = 4  # goes up when the page needs a newer server than the one that is running
 READABLE = (".mp4", ".mov", ".webm", ".mkv", ".avi")  # what `batch` looks for, and so what can be analysed from the page
 SPEEDS = ("peak_velocity_mps", "peak_concentric_velocity_mps", "jerk_peak_velocity_mps")  # as in batch's index.md
 _NOT_A_NAME = re.compile(r'[\\:\x00-\x1f<>"|?*]' if os.name == "nt" else r"\x00")  # what no file or folder can be called here
@@ -140,6 +140,8 @@ class Library:
         self.videos = Path(videos).resolve() if videos else None
         self.naming = threading.Lock()  # held while a new file or folder is being named
         self._lock = threading.Lock()
+        self._changing = threading.Lock()  # held while details are changed, so that the steps below are in the order they were made
+        self._steps: deque[tuple[str, list[tuple[Path, dict[str, Any]]]]] = deque(maxlen=details.MOST_STEPS)  # (what was done, [(run, fields before)])
         self._entries: dict[Path, tuple[tuple, dict[str, Any]]] = {}
         self._times: dict[str, tuple[tuple[int, int], tuple[float, str]]] = {}
         self._new_times = False
@@ -324,17 +326,59 @@ class Library:
             out["when"] = datetime.fromisoformat(out["date"] + "T12:00").timestamp()
         return out
 
-    def change(self, wanted: Any) -> list[dict[str, Any]]:
+    def change(self, wanted: Any, note: Any = None) -> list[dict[str, Any]]:
         """Change what is said about clips, given as [{"id": ..., "change": {...}}]. Returns each as the overview has it,
-        with its fields `before`, by which the change can be undone."""
+        with its fields `before`. The change is one step for `undo`, and `note` is what the page calls it."""
         if not isinstance(wanted, list) or not 0 < len(wanted) <= details.MOST_CLIPS or not all(isinstance(w, dict) for w in wanted):
             raise details.Unusable(f"between 1 and {details.MOST_CLIPS} clips can be changed at once")
         ids = [w.get("id") for w in wanted]
         if not all(isinstance(i, str) for i in ids) or len(set(ids)) != len(ids):
             raise details.Unusable("the change is not in the form this server expects")
         runs = [self.run_dir(i) for i in ids]
-        done = details.change_all((run, w.get("change")) for run, w in zip(runs, wanted))
+        with self._changing:
+            done = details.change_all((run, w.get("change")) for run, w in zip(runs, wanted))
+            self._remember(note, [(run, before) for run, (before, after) in zip(runs, done) if after != before])
         return [{**self._shown(run), "before": before} for run, (before, _) in zip(runs, done)]
+
+    def rename_tag(self, old: Any, new: Any, note: Any = None) -> tuple[int, list[dict[str, Any]]]:
+        """Give a tag another name on every clip that has it, analysed or not. A clip that has both keeps one. Returns
+        how many clips were changed and those the overview has, as `change` does. All of it is one step for `undo`."""
+        change = {"rename_tag": {"from": old, "to": new}}
+        details.changed({}, change)  # names that will not do are refused even if no clip has the tag
+        runs = sorted(Path(folder) for folder, _, names in os.walk(self.root) if details.META in names)
+        with self._changing:
+            done = details.change_all((run, change) for run in runs)
+            touched = [(run, before) for run, (before, after) in zip(runs, done) if after != before]
+            self._remember(note, touched)
+        return len(touched), self._told(touched)
+
+    def undo(self) -> tuple[str, list[dict[str, Any]]]:
+        """Take back the last change that has not been taken back yet: (what the page called it, its clips as they
+        are again). A run folder that has gone since is left out."""
+        with self._changing:
+            if not self._steps:
+                raise details.Unusable("there is nothing left to undo")
+            note, was = self._steps[-1]
+            was = [(run, before) for run, before in was if run.is_dir()]
+            done = details.change_all((run, {"replace": before}) for run, before in was)
+            self._steps.pop()
+        return note, self._told([(run, before) for (run, _), (before, _) in zip(was, done)])
+
+    def steps(self) -> int:
+        """How many changes `undo` can still take back."""
+        return len(self._steps)
+
+    def _remember(self, note: Any, was: list[tuple[Path, dict[str, Any]]]) -> None:
+        if was:
+            self._steps.append((" ".join(note.split())[:200] if isinstance(note, str) else "", was))
+
+    def _told(self, was: list[tuple[Path, dict[str, Any]]]) -> list[dict[str, Any]]:
+        """Runs with their fields before, as `change` returns them. Those without results are not on the page."""
+        out = []
+        for run, before in was:
+            with contextlib.suppress(NotFound):
+                out.append({**self._shown(run), "before": before})
+        return out
 
     def _shown(self, run: Path) -> dict[str, Any]:
         """One clip as the overview has it: its results, what is said about it, and whether its video is there."""

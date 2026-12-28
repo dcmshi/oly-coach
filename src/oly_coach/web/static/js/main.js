@@ -37,7 +37,7 @@ const SHORTCUTS = [
   [["Z"], "Charts: this rep or the whole clip"],
   [["B"], "Bar path or figure larger, without the charts"],
   [["[", "]"], "Previous or next clip of the day"],
-  [["Ctrl", "Z"], "Take back the last change to a clip's details"],
+  [["Ctrl", "Z"], "Take back the last change to clips' details, then the one before"],
   [["Esc"], "Back to all clips"],
 ];
 const help = h("dialog", { class: "help", "aria-labelledby": "help-title" },

@@ -14,7 +14,8 @@ scikit-learn, which only `training/train_lift_classifier.py` uses). The Python v
 
 ```
 src/oly_coach/
-  cli.py               command line: analyze, batch; track caching; choosing the lift type
+  cli.py               command line: analyze, batch, view, serve, review; track caching; choosing the lift type
+  worker.py            runs an optional pass that lives in its own Python environment, as a separate program
   meta.py              lift, set and load from file names
   video.py             frame reader, video probe, H.264 writer
   types.py             BarTrack, PoseTrack, Finding, RepAnalysis, LiftAnalysis, keypoint names, LIFTS
@@ -22,21 +23,36 @@ src/oly_coach/
   kinematics.py        metric scale from the plate, bar kinematics, joint angles
   scale.py             the scale from the lifter's height, at the distance they lift at
   segment.py           reps, events, lift classification
+  barpath.py           forward and backward bar travel from a camera off to one side, and how well it is known
+  camera.py            the camera's tilt from the uprights in the room; the focal length
   liftclass.py         experimental pose-based lift classifier (features, model loading)
   analysis.py          per-rep metrics and findings
   report.py            report.md and analysis.json
   depth.py             Depth Anything 3 on ONNX Runtime
+  body3d.py            optional 3D body pass (--body3d); the model runs in tools/body3d
+  gapfill.py           optional pass that follows plates the detector lost (--fill-gaps); runs in tools/gapfill
+  review.py            optional check of a finished run by a vision model through OpenRouter
   trackers/
     pose.py            RTMPose via rtmlib, lifter selection
     barbell.py         plate candidates, Viterbi linking, fusion with the hands
     plates.py          learned plate detector (ONNX); used when a model file is found
+    shaft.py           the bar's shaft as a line, from the same detector when it has that output
   viz/
     plots.py           bar_path.png
     keyframes.py       keyframes.jpg, the contact sheet used to check reps by eye
     overlay.py         overlay.mp4
     scene3d.py         scene.rrd for Rerun
+  web/                 `oly-coach serve`: a local web page over a folder of runs (standard library only)
+    server.py          the HTTP server; reachable from this machine only
+    library.py         the runs under a folder and where their videos are (source.json)
+    details.py         what a person has said about a clip: load, date, tags, notes (meta.json)
+    jobs.py, intake.py analyses started from the page, one clip at a time; clips dropped onto it
+    tree.py            a program and all it starts, so that cancelling an analysis leaves nothing running
+    tracks.py, cloud.py, media.py    per-frame data, point cloud and video for the clip page
+    static/            the page itself: HTML, CSS and JavaScript, no build step
 tests/                 pytest suite; synth.py builds synthetic lifts with known answers
 testbed/               scores the pipeline on your own labelled clips; not part of pytest or CI
+tools/                 body3d and gapfill: separate environments for the optional passes' models
 training/
   sample_frames.py, autolabel.py, train_plates.py    plate detector (separate PyTorch environment)
   extract_pose.py, train_lift_classifier.py          lift classifier (main environment)

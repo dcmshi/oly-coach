@@ -18,6 +18,7 @@ MAX_PULL_SPEED = 4.0  # m/s; a pull from the floor faster than this is a trackin
 RACKED = 0.45  # torso lengths; hands holding a bar on the shoulders are no further than this above or below them
 SQUATTING_DEG = 125.0  # a knee angle below this is a clearly bent knee
 DEEPEST_DIP = 0.40  # m; what goes down further before it goes up is a squat, not the dip of a jerk
+HELD_WITHIN_S = 3.0  # how long after the bar first stops overhead it may still be stood up with to full height
 BODY_M = 1.70  # the standing height every lifter is given while reps and events are looked for
 
 
@@ -401,13 +402,14 @@ def _held_highest(k: BarKinematics, pose: PoseTrack | None, stop: int, seg_end: 
     """Where the bar is first held at its highest overhead, given the frame `stop` in which it first came to rest there.
 
     That is often short of full height: the feet are still to be brought together, the knees and shoulders to
-    finish. So the highest 0.3 s within which the bar stays inside 2 cm is looked for in the two seconds
-    after it, and the first frame within 1 cm of that is taken. Coming nearer the camera is not standing taller, so a
-    rise has to be there both in the picture and with that taken out. Without one, the first stop it is. After a
+    finish. So the highest 0.3 s within which the bar stays inside 2 cm is looked for in the three seconds
+    after it, and the first frame within 1 cm of that is taken. Three, because a lifter may wait in the split for
+    over a second before standing up, and two then end before the top is held. Coming nearer the camera is not
+    standing taller, so a rise has to be there both in the picture and with that taken out. Without one, the first stop it is. After a
     snatch the search ends at the first step: the lifter stands straight by then, and drawing the feet together from
     the catch is worth about a centimetre, less than the step itself is seen to move the bar.
     """
-    end = min(_lowered(k.y, stop, seg_end), stop + int(2.0 * fps))
+    end = min(_lowered(k.y, stop, seg_end), stop + int(HELD_WITHIN_S * fps))
     if pose is not None and not jerk:
         end = _first_step(k, pose, stop, end)
     y = _climb(k, pose, stop, end, fps)

@@ -25,6 +25,7 @@ from oly_coach.types import KP
 from oly_coach.web import details, intake, media, server, tracks
 from oly_coach.web.jobs import BadRequest, Options, Queue, analyze_command
 from oly_coach.web.library import FILES, SOURCE, Library, NotFound, remember_video
+from oly_coach.web.tree import Tree
 
 from . import synth
 
@@ -552,7 +553,8 @@ def test_requests_under_another_name_are_refused(get):
     assert get("/api/overview", Host=f"127.0.0.1:{get.port + 1}")[0] == 403
 
 
-@pytest.mark.parametrize("path", [f"/api/preview?id={quote(SQUAT)}", "/api/upload?name=a.mp4", "/api/jobs", "/api/about", "/api/jobs/cancel?job=1", "/api/jobs/dismiss?job=1"])
+@pytest.mark.parametrize("path", [f"/api/preview?id={quote(SQUAT)}", "/api/upload?name=a.mp4", "/api/jobs", "/api/about", "/api/tags/rename", "/api/undo", "/api/jobs/cancel?job=1",
+                                  "/api/jobs/dismiss?job=1"])
 def test_only_this_servers_page_can_change_anything(get, runs, path):
     for origin in ("http://evil.example", "null", "http://localhost:3000", f"https://127.0.0.1:{get.port}", f"http://127.0.0.1:{get.port}.evil.example"):
         assert get.post(path, {}, Origin=origin)[0] == 403, origin
@@ -560,6 +562,24 @@ def test_only_this_servers_page_can_change_anything(get, runs, path):
     assert get.post(path, {}, Origin="http://evil.example", Host="evil.example")[0] == 403  # a name pointed at this machine
     assert get(path)[0] in (200, 404)  # asking with GET changes nothing
     assert not (runs[0] / "uploads").exists() and get.json("/api/jobs")[1]["jobs"] == []
+
+
+def test_a_refused_request_gets_its_answer_whatever_it_was_sending(get):
+    """Closing the connection with the rest unread would reset it, and the reason for the refusal could be lost."""
+    much = b"x" * 3_000_000
+    for _ in range(5):
+        assert get.post("/api/upload?name=a.mp4", body=much, Origin="http://evil.example")[0] == 403
+        assert get.post("/api/upload?name=a.txt", body=much)[0] == 415
+        assert get.post("/api/about", body=much)[0] == 400
+
+
+def test_what_a_request_sent_for_nothing_is_not_taken_for_the_next_one(get):
+    c = HTTPConnection("127.0.0.1", get.port, timeout=30)
+    for _ in range(3):
+        c.request("POST", "/api/nowhere", body=b"GET / HTTP/1.1\r\n\r\n" * 20, headers={"Origin": f"http://127.0.0.1:{get.port}"})
+        r = c.getresponse()
+        assert r.status == 404 and "no such page: /api/nowhere" in json.loads(r.read())["error"]
+    c.close()
 
 
 def test_reading_addresses_take_no_posts(get):
@@ -641,6 +661,21 @@ def test_playable_copy_keeps_every_frame(get, runs):
     codec, _, times = media.inspect(runs[0] / SQUAT / "web_preview.mp4")
     assert codec == "h264"
     np.testing.assert_allclose(times, media.inspect(runs[1] / f"{SQUAT}.mp4")[2], atol=2e-3)
+
+
+def test_a_playable_copy_is_made_without_the_graphics_chip_if_need_be(runs, tmp_path, monkeypatch):
+    video, run = runs[1] / f"{SQUAT}.mp4", tmp_path / "run"
+    run.mkdir()
+    monkeypatch.setattr(media, "_DECODING", (["-hwaccel", "no such thing"], []))
+    job = media.Job()
+    media.Previews._make(run, video, job)
+    assert job.state == "ready" and media.inspect(run / "web_preview.mp4")[0] == "h264"
+
+    (run / "web_preview.mp4").unlink()
+    monkeypatch.setattr(media, "_DECODING", (["-hwaccel", "no such thing"],))
+    job = media.Job()
+    media.Previews._make(run, video, job)
+    assert job.state == "failed" and job.why and list(run.iterdir()) == []
 
 
 def test_a_failed_copy_says_so(tmp_path):
@@ -881,6 +916,23 @@ def test_closing_the_queue_leaves_nothing_running(stand_in, tmp_path):
         add(q, tmp_path, "y")
 
 
+def test_a_child_born_while_the_analysis_is_being_ended_goes_too(tmp_path):
+    """Each link of a chain starts the next, so one is always about to be born. A survivor would hold the output open and with it the queue."""
+    link = ("import subprocess, sys, time; n = int(sys.argv[1]); "
+            "n and subprocess.Popen([sys.executable, '-S', '-c', sys.argv[2], str(n - 1), sys.argv[2]]); time.sleep(20)")
+    for wait in (0.0, 0.2, 0.3):
+        tree = Tree([sys.executable, "-S", "-c", link, "12", link], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        time.sleep(wait)
+        tree.end()
+        assert tree.process.stdout is not None
+        reader = threading.Thread(target=tree.process.stdout.read, daemon=True)
+        reader.start()
+        reader.join(10)
+        assert not reader.is_alive()
+        tree.end()  # over already: nothing happens
+        tree.close()
+
+
 def test_a_command_that_cannot_start_fails_the_job_only(tmp_path):
     q = Queue(lambda *_: [str(tmp_path / "no such program")])
     job = add(q, tmp_path, "x")
@@ -1077,7 +1129,13 @@ def test_changes_to_details():
     assert details.changed(was, {"add_tags": ["Belt", "straps"], "remove_tags": ["COMP"]})["tags"] == ["belt", "straps"]
     assert "tags" not in details.changed(was, {"remove_tags": ["comp", "belt"]})
     assert details.changed(was, {"replace": {"set": 2}}) == {"set": 2} and was["session"] == "Monday"
-    for bad in (None, {}, {"delete": 1}, {"set": 5}, {"forget": ["reps"]}, {"forget": "load"}, {"add_tags": "x"}, {"replace": None}):
+    assert details.changed(was, {"rename_tag": {"from": "BELT", "to": "#Lifting belt"}})["tags"] == ["Lifting belt", "comp"]
+    assert details.changed(was, {"rename_tag": {"from": "belt", "to": "Comp"}})["tags"] == ["Comp"]  # it had both: one is left
+    assert details.changed(was, {"rename_tag": {"from": "straps", "to": "wraps"}}) == was
+    assert details.changed({}, {"rename_tag": {"from": "a", "to": "b"}}) == {}
+    for bad in (None, {}, {"delete": 1}, {"set": 5}, {"forget": ["reps"]}, {"forget": "load"}, {"add_tags": "x"}, {"replace": None}, {"rename_tag": "belt"},
+                {"rename_tag": {"from": "belt"}}, {"rename_tag": {"from": "belt", "to": " "}}, {"rename_tag": {"from": 1, "to": "x"}},
+                {"rename_tag": {"from": "belt", "to": "x" * 41}}, {"rename_tag": {"from": "belt", "to": "x", "also": "y"}}):
         with pytest.raises(details.Unusable):
             details.changed(was, bad)
 
@@ -1148,6 +1206,74 @@ def test_tags_go_on_many_clips_at_once_or_on_none(get, runs):
     finally:
         for i in (SQUAT, SNATCH):
             (runs[0] / i / "meta.json").unlink(missing_ok=True)
+
+
+def test_load_and_date_go_on_many_clips_at_once_and_come_off_as_one_step(get, runs):
+    try:
+        change = {"set": {"load": {"value": 72.5, "unit": "kg"}, "date": "2025-03-04"}}
+        status, d = get.post("/api/about", {"clips": [{"id": i, "change": change} for i in (SQUAT, SNATCH)], "note": "2 clips: load 72.5 kg"})
+        assert status == 200 and d["undo"] >= 1 and [(c["load"], c["date"], c["date_from"]) for c in d["clips"]] == [("72.5 kg", "2025-03-04", "given")] * 2
+        assert [c["set"] for c in d["clips"]] == [1, None]  # what was not named stays
+        bad = [{"id": SQUAT, "change": change}, {"id": SNATCH, "change": {"set": {"date": "4 March"}}}]
+        left = d["undo"]
+        assert get.post("/api/about", {"clips": bad})[0] == 400 and get.post("/api/about", {"clips": [{"id": SQUAT, "change": change}]})[1]["undo"] == left  # nothing changed
+        status, d = get.post("/api/undo")
+        assert (status, d["note"], d["undo"]) == (200, "2 clips: load 72.5 kg", left - 1) and {c["id"] for c in d["clips"]} == {SQUAT, SNATCH}
+        assert [(c["load"], c["said"]) for c in get.json("/api/overview")[1]["clips"]] == [("100 kg", {}), ("", {})]
+        assert not (runs[0] / SQUAT / "meta.json").exists() and not (runs[0] / SNATCH / "meta.json").exists()
+    finally:
+        for i in (SQUAT, SNATCH):
+            (runs[0] / i / "meta.json").unlink(missing_ok=True)
+
+
+def test_a_tag_is_renamed_on_every_clip_that_has_it(tmp_path, serving):
+    root = tmp_path / "root"
+    for name in ("first", "second", "third"):
+        write_run(root / "day 1" / name, synth.snatch()[0], lift="snatch")
+    waiting = root / "day 1/fourth"  # said before its analysis, which has not been made
+    for run, tags in ((root / "day 1/first", ["Belt", "heavy"]), (root / "day 1/second", ["straps", "belt"]), (root / "day 1/third", ["heavy"]), (waiting, ["belt"])):
+        details.write(run, {"tags": tags, "notes": "kept"})
+    get = serving(root)
+    tags = lambda: [c["tags"] for c in get.json("/api/overview")[1]["clips"]]  # noqa: E731
+    kept = lambda: details.said(waiting)["tags"]  # noqa: E731
+
+    status, d = get.post("/api/tags/rename", {"from": "belt", "to": "Lifting belt", "note": "Tag renamed"})
+    assert (status, d["changed"], d["undo"]) == (200, 3, 1) and [c["id"] for c in d["clips"]] == ["day 1/first", "day 1/second"]
+    assert d["clips"][0]["before"] == {"notes": "kept", "tags": ["Belt", "heavy"]}
+    assert tags() == [["Lifting belt", "heavy"], ["straps", "Lifting belt"], ["heavy"]] and kept() == ["Lifting belt"]
+
+    status, d = get.post("/api/tags/rename", {"from": "lifting BELT", "to": "heavy"})  # a name that is in use takes them in
+    assert (status, d["changed"]) == (200, 3) and tags() == [["heavy"], ["straps", "heavy"], ["heavy"]] and kept() == ["heavy"]
+    assert get.post("/api/tags/rename", {"from": "nobody has it", "to": "x"})[1] == {"clips": [], "changed": 0, "undo": 2}
+    for bad in (None, [], {}, {"from": "heavy"}, {"from": "heavy", "to": ""}, {"from": "heavy", "to": 5}, {"from": "heavy", "to": "x" * 41}):
+        assert get.post("/api/tags/rename", bad)[0] == 400, bad
+    assert tags() == [["heavy"], ["straps", "heavy"], ["heavy"]]
+
+    status, d = get.post("/api/undo")  # the merge, of which the third clip was no part
+    assert (status, d["note"], d["undo"]) == (200, "", 1) and tags() == [["Lifting belt", "heavy"], ["straps", "Lifting belt"], ["heavy"]] and kept() == ["Lifting belt"]
+    assert get.post("/api/undo")[1]["note"] == "Tag renamed" and tags() == [["Belt", "heavy"], ["straps", "belt"], ["heavy"]] and kept() == ["belt"]
+    assert details.said(root / "day 1/first")["notes"] == "kept"
+    assert get.post("/api/undo")[0] == 400
+
+
+def test_the_last_changes_are_undone_newest_first(one_off):
+    get, run = one_off
+    for n in range(1, details.MOST_STEPS + 3):
+        status, d = get.post("/api/about", {"clips": [{"id": run.name, "change": {"set": {"set": n}}}], "note": f"  Set\n{n} " + "x" * 300})
+        assert (status, d["undo"]) == (200, min(n, details.MOST_STEPS))
+    assert get.post("/api/about", {"clips": [{"id": run.name, "change": {"set": {"set": n}}}]})[1]["undo"] == details.MOST_STEPS  # the same again is no step
+    for n in range(details.MOST_STEPS + 2, 2, -1):
+        status, d = get.post("/api/undo")
+        assert status == 200 and d["note"].startswith(f"Set {n} xxx") and len(d["note"]) == 200
+        assert (d["undo"], d["clips"][0]["set"], details.said(run)["set"]) == (n - 3, n - 1, n - 1)
+    status, d = get.post("/api/undo")
+    assert status == 400 and "nothing left" in d["error"] and details.said(run) == {"set": 2}  # the first two were too long ago
+    shutil.rmtree(run)  # a step whose clip has gone since is taken back for the others
+    write_run(run.with_name("other"), synth.snatch()[0], lift="snatch")
+    lib = Library(run.parent)
+    lib.change([{"id": "other", "change": {"set": {"set": 5}}}])
+    lib._steps[-1][1].append((run, {"set": 1}))
+    assert [c["id"] for c in lib.undo()[1]] == ["other"] and not run.exists() and lib.steps() == 0
 
 
 def test_what_a_name_says(get):

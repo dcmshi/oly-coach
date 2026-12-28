@@ -10,7 +10,6 @@ from __future__ import annotations
 import itertools
 import os
 import re
-import signal
 import subprocess
 import sys
 import threading
@@ -23,6 +22,7 @@ from typing import Any
 
 from ..types import LIFTS
 from .library import ANALYSIS
+from .tree import Tree
 
 WAITING, RUNNING, DONE, FAILED, CANCELLED = "waiting", "running", "done", "failed", "cancelled"
 _PROGRESS = re.compile(r"\s*(pose|bar|gapfill|body3d)\s*:\s*(\d+)/(\d+)(?: frames \(([\d.]+) fps\))?")
@@ -88,7 +88,7 @@ class Job:
     added: float = field(default_factory=time.time)
     started: float | None = None
     ended: float | None = None
-    process: subprocess.Popen | None = field(default=None, repr=False)
+    tree: Tree | None = field(default=None, repr=False)  # the analysis and all it started
 
     def hear(self, line: str) -> None:
         """Take in one line of the analysis's output."""
@@ -116,24 +116,6 @@ class Job:
                 "done": self.done, "total": self.total, "rate": self.rate, "why": self.why, "skipped": self.skipped,
                 "log": list(self.log)[-14:] if self.state == FAILED else [], "added": self.added, "started": self.started, "ended": self.ended,
                 "options": {"lift": o.lift, "height_cm": o.height_cm, "body3d": o.body3d, "fill_gaps": o.fill_gaps}}
-
-
-def end_tree(process: subprocess.Popen) -> None:
-    """End a process and all it started: the optional passes run in processes of their own, and on Windows the
-    interpreter in a virtual environment is itself only a launcher."""
-    if process.poll() is not None:
-        return
-    if sys.platform == "win32":
-        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
-    else:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
-    try:
-        process.wait(10)
-    except subprocess.TimeoutExpired:
-        process.kill()
 
 
 class Queue:
@@ -181,9 +163,9 @@ class Queue:
             if job.state not in (WAITING, RUNNING):
                 return
             job.state, job.ended = CANCELLED, time.time()
-            process = job.process
-        if process is not None:
-            end_tree(process)
+            tree = job.tree
+        if tree is not None:
+            tree.end()
 
     def dismiss(self, job: Job) -> None:
         """Forget a job that is over. Its run folder, if it made one, stays."""
@@ -230,19 +212,20 @@ class Queue:
     def _run(self, job: Job) -> int:
         job.stage, job.done, job.total = 0, 0, 0
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "PYTHONFAULTHANDLER": "1"}
-        # In a group of its own, so that Ctrl+C in the server's window reaches the server, which then ends it properly.
-        apart: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True})
-        process = subprocess.Popen(list(self._command(job.video, job.out, job.options)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env, **apart)
-        with self._changed:
-            job.process = process
-            gone = job.state != RUNNING
-        if gone:  # cancelled in the moment it was being started
-            end_tree(process)
-        assert process.stdout is not None  # always a pipe
-        for line in process.stdout:  # in text mode a carriage return ends a line too, and that is how progress is printed
-            job.hear(line)
-        return process.wait()
+        tree = Tree(list(self._command(job.video, job.out, job.options)), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env)
+        try:
+            with self._changed:
+                job.tree = tree
+                gone = job.state != RUNNING
+            if gone:  # cancelled in the moment it was being started
+                tree.end()
+            assert tree.process.stdout is not None  # always a pipe
+            for line in tree.process.stdout:  # in text mode a carriage return ends a line too, and that is how progress is printed
+                job.hear(line)
+            return tree.process.wait()
+        finally:
+            tree.close()
 
     @staticmethod
     def _crashed(code: int) -> bool:
