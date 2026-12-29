@@ -145,16 +145,17 @@ def analyze(args: argparse.Namespace) -> int:
                     bar = BarTrack(z["bar_xy"], z["bar_r"], z["bar_conf"], z.get("bar_aspect", None))
                     print(f"using cached tracks ({cache}) from an older version; pass --retrack-bar to bring the bar up to date")
     if bar is None:
+        from .trackers.barbell import background_model, track_plates
+        from .trackers.plates import PlateDetector
+
+        detector = PlateDetector(model, args.device) if model else None
         if not args.no_pose and pose is None:
             from .trackers.pose import PoseEstimator, track_lifter
 
             est = PoseEstimator(mode=args.pose_model, device=args.device)
             print(f"pose: RTMPose ({args.pose_model}) on {est.device}")
-            pose = only_the_lifter(track_lifter(video.frames(src), est, _progress("pose", meta.n_frames)), meta.fps)
-        from .trackers.barbell import background_model, track_plates
-        from .trackers.plates import PlateDetector
-
-        detector = PlateDetector(model, args.device) if model else None
+            pose = only_the_lifter(track_lifter(video.frames(src), est, _progress("pose", meta.n_frames), detector=detector,
+                                                n_frames=meta.n_frames), meta.fps)
         print(f"bar: {'learned plate detector (' + str(model) + ')' if model else 'classical ellipse fitting'}")
         plates = track_plates(video.frames(src), pose, meta.height, _progress("bar ", meta.n_frames),
                               background=background_model(src, detector=detector), detector=detector)

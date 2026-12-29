@@ -62,10 +62,17 @@ each frame.
 1. People with fewer than six confident keypoints, or whose box has no area, are ignored.
 2. Each person is matched to an existing track by nearest box centre, if the box is of similar size and
    the track was seen in the last 20 frames. Otherwise a new track starts.
-3. The main track is the one with the largest `median box area × sqrt(number of frames)`: the person who
-   is biggest in frame for longest.
-4. Other tracks are stitched onto it if they are at least 40% of its size, last at least 15 frames, and
-   do not overlap it in time. This covers the lifter walking out of shot and back.
+3. The main track is the one with the highest score: `median box area × sqrt(number of frames)`, which
+   favours whoever is biggest in frame for longest, times two signs of being the one who lifts. One is how
+   far the wrists travel up and down against the ankles, in body heights. The other is the share of frames
+   in which a plate of a fitting size is within 2.5 plate radii of the wrists; the plate detector looks at
+   40 frames of the clip for this. Without a plate detector only the first counts. Size alone picks the
+   spotter beside the rack or the spectator next to the camera when they are nearer than the lifter.
+4. Other tracks are stitched onto it, best score first, if they are at least 40% of its size, last at
+   least 15 frames, and do not overlap it in time. This covers the lifter walking out of shot and back.
+
+The choice is made when the pose is tracked and is cached with it. `--retrack` makes it again for a clip
+analysed before this was so.
 
 The result is a `PoseTrack`: keypoints and confidences per frame. Keypoints below confidence 0.3 are
 treated as missing everywhere downstream.

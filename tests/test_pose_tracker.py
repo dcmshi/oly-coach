@@ -70,6 +70,62 @@ def test_the_lifter_is_the_biggest_person_whatever_the_detection_order():
         assert np.array_equal(track.xy_px[i], script[i][1][0])
 
 
+def lifting(x: float, up: float, height: float = 300.0):
+    """The same person with the hands `up` body heights above the ankles."""
+    pts, conf = person(x, height=height)
+    pts[[KP["l_wrist"], KP["r_wrist"]]] = [(x - 0.1 * height, 500 - up * height), (x + 0.1 * height, 500 - up * height)]
+    return pts, conf
+
+
+def plate(x: float, y: float, height: float = 300.0):
+    """A full-size plate beside somebody `height` pixels tall."""
+    d = 0.45 / 1.70 * height
+    return [x, y, d, d, 0.9]
+
+
+def pull(i: int, n: int = 80) -> float:
+    return 0.1 + 1.1 * i / n
+
+
+def test_a_spectator_nearer_the_camera_is_not_the_lifter():
+    """Twice the lifter's area and there all the time, but the hands never move."""
+    script = [[lifting(700, 0.5, height=430), lifting(250, pull(i))] for i in range(80)]
+    track = run(script)
+    assert np.array_equal(track.xy_px[40], script[40][1][0])
+
+
+def test_somebody_whose_hands_travel_as_far_is_not_the_lifter_without_a_plate():
+    """A bigger person picking something up from the floor behind the platform, told apart by where the plate is."""
+    script = [[lifting(700, pull(i), height=430), lifting(250, pull(i))] for i in range(80)]
+    seen = iter(range(80))
+    track = run(script, detector=lambda frame: [plate(250, 500 - pull(next(seen)) * 300)], n_frames=40)
+    assert np.array_equal(track.xy_px[40], script[40][1][0])
+    assert np.array_equal(run(script).xy_px[40], script[40][0][0])  # nothing to tell them apart by: the bigger one
+
+
+def test_a_plate_that_cannot_be_theirs_says_nothing():
+    """A small plate on a rack behind somebody's hands is not one they hold."""
+    script = [[lifting(700, 0.5, height=430), lifting(250, pull(i))] for i in range(80)]
+    on_the_rack = [[700, 500 - 0.5 * 430, 40, 40, 0.9]]
+    track = run(script, detector=lambda frame: on_the_rack, n_frames=80)
+    assert np.array_equal(track.xy_px[40], script[40][1][0])
+
+
+def test_plates_are_looked_for_in_some_forty_frames():
+    calls = []
+    run([[person(300)] for _ in range(200)], detector=lambda frame: calls.append(1) or np.empty((0, 5)), n_frames=200)
+    assert len(calls) == pose_module.PLATE_LOOKS
+
+
+def test_a_lifter_whose_feet_are_out_of_the_picture_is_still_found():
+    script = []
+    for i in range(80):
+        cut = lifting(250, pull(i))
+        cut[1][[KP["l_ankle"], KP["r_ankle"]]] = 0.1
+        script.append([lifting(700, 0.5, height=430), cut])
+    assert np.array_equal(run(script).xy_px[40], script[40][1][0])
+
+
 def test_people_with_too_few_confident_keypoints_are_ignored():
     ghost = person(300, height=400)
     ghost[1][:] = 0.1

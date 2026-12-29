@@ -9,7 +9,11 @@ from typing import cast
 
 import numpy as np
 
-from ..types import KEYPOINTS, PoseTrack
+from ..types import KEYPOINTS, KP, PoseTrack
+
+PLATE_LOOKS = 40  # frames of a clip in which plates are looked for to tell who has the bar
+AT_THE_BAR = 2.5  # plate radii: hands no further than this from the middle of a plate may be holding its bar
+PLATE_FITS = (0.5, 2.3)  # sizes of a plate that can be someone's, over what their height leads one to expect
 
 
 def pick_device(device: str = "auto") -> str:
@@ -50,19 +54,37 @@ def _box(k: np.ndarray, s: np.ndarray) -> tuple[np.ndarray, float]:
     return (lo + hi) / 2, float(np.prod(hi - lo))
 
 
-def track_lifter(frames: Iterable[np.ndarray], estimator: PoseEstimator, progress=None) -> PoseTrack:
+def track_lifter(frames: Iterable[np.ndarray], estimator: PoseEstimator, progress=None, detector=None,
+                 n_frames: int | None = None) -> PoseTrack:
     """Run pose on every frame, link people into tracks, and return the lifter's.
 
-    Gyms are busy, and the lifter is often not the first person on screen. Everyone is
-    tracked by nearest box centre, then the lifter is taken to be whoever is biggest in
-    frame for longest (closest to the camera). Other tracks of similar size that do not
-    overlap in time are stitched on, which covers the lifter walking out of shot and back.
+    Gyms are busy, and the lifter is often not the first person on screen, nor the biggest: a
+    spotter or a spectator can be nearer the camera. See `People.lifter` for how they are told apart.
+    With a plate `detector`, `PLATE_LOOKS` of the `n_frames` frames are searched for plates to help with that.
     """
-    tracks: list[dict] = []  # each: frames -> (kpts, scores), plus last centre/size/frame
-    n = 0
+    people = People()
+    every = max(1, (n_frames or 30 * PLATE_LOOKS) // PLATE_LOOKS)
     for i, frame in enumerate(frames):
-        n = i + 1
-        kpts, scores = estimator(frame)
+        people.add(*estimator(frame), plates=detector(frame) if detector is not None and i % every == 0 else None)
+        if progress:
+            progress(i)
+    return people.lifter()
+
+
+class People:
+    """Everyone seen in a clip, linked from frame to frame."""
+
+    def __init__(self) -> None:
+        self.tracks: list[dict] = []  # each: frames -> (kpts, scores), plus last centre/size/frame
+        self.plates: dict[int, np.ndarray] = {}  # the frames searched for plates: rows of (cx, cy, width, height, score)
+        self.n = 0
+
+    def add(self, kpts: np.ndarray, scores: np.ndarray, plates: np.ndarray | None = None) -> None:
+        """The next frame's people, as the estimator gives them, and its plates if they were looked for."""
+        i, tracks = self.n, self.tracks
+        self.n += 1
+        if plates is not None:
+            self.plates[i] = np.asarray(plates, dtype=float).reshape(-1, 5)
         people = [(k, s_, *_box(k, s_)) for k, s_ in zip(kpts, scores) if (s_ > 0.3).sum() >= 6]
         people = [person for person in people if person[3] > 1.0]  # a box with no area is not a person
         people.sort(key=lambda person: -person[3])
@@ -83,30 +105,69 @@ def track_lifter(frames: Iterable[np.ndarray], estimator: PoseEstimator, progres
             t["areas"].append(area)
             t.update(centre=centre, area=area, last=i)
             taken.add(best)
-        if progress:
-            progress(i)
 
-    xy = np.full((n, len(KEYPOINTS), 2), np.nan)
-    conf = np.zeros((n, len(KEYPOINTS)))
-    if not tracks:
+    def _lifting(self, track: dict) -> float:
+        """How much someone looks like the one lifting: 1.1 squared at most, 0.01 for a spectator.
+
+        The lifter's hands go up and down, with the bar or, in a squat, with the shoulders, and there is a plate
+        within their reach. Both are asked for because either can be true of someone else: a loader's hands travel
+        as well, and a spotter stands next to the bar. Neither rules anyone out, for a lifter can be half hidden.
+        """
+        at = sorted(track["frames"])
+        xy = np.stack([np.where(track["frames"][i][1][:, None] > 0.3, track["frames"][i][0], np.nan) for i in at])
+        wrists, ankles = xy[:, [KP["l_wrist"], KP["r_wrist"]]], xy[:, [KP["l_ankle"], KP["r_ankle"]], 1]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            ground = np.nanmean(ankles, axis=1)  # the camera may move, so heights are above the ankles where they are seen
+            height = float(np.nanpercentile(ground - xy[:, KP["head"], 1], 90))
+            if not np.isfinite(height):
+                height = float(np.nanpercentile(np.nanmax(xy[..., 1], axis=1) - np.nanmin(xy[..., 1], axis=1), 90))
+            ground = np.where(np.isfinite(ground), ground, np.nanmedian(ground) if np.isfinite(ground).any() else 0.0)
+            hands = ground - np.nanmean(wrists[..., 1], axis=1)
+        hands = hands[np.isfinite(hands)]
+        if not height > 0:
+            return 0.01
+        travel = float(np.ptp(np.percentile(hands, [5, 95]))) / height if len(hands) >= 8 else 0.0
+        looks = [t for t, i in enumerate(at) if i in self.plates]
+        at_bar = 0.0
+        for t in looks:
+            plates, w = self.plates[at[t]], wrists[t][np.isfinite(wrists[t]).all(axis=1)]
+            r = np.maximum(plates[:, 2], plates[:, 3]) / 2
+            fits = (r > PLATE_FITS[0] * 0.225 / 1.70 * height) & (r < PLATE_FITS[1] * 0.225 / 1.70 * height)
+            if len(w) and fits.any():
+                at_bar += bool((np.linalg.norm(w[:, None] - plates[None, fits, :2], axis=2) < AT_THE_BAR * r[fits]).any())
+        return (0.1 + min(travel, 1.0)) * (0.1 + (at_bar / len(looks) if looks else 0.0) if self.plates else 1.0)
+
+    def lifter(self) -> PoseTrack:
+        """The track of the one lifting, with the other tracks that are the same person stitched on.
+
+        That is whoever is big in frame (close to the camera) for long, lifts their hands and has a plate within
+        reach. Other tracks of similar size that do not overlap theirs in time are stitched on, the likeliest
+        first, which covers the lifter walking out of shot and back.
+        """
+        tracks = self.tracks
+        xy = np.full((self.n, len(KEYPOINTS), 2), np.nan)
+        conf = np.zeros((self.n, len(KEYPOINTS)))
+        if not tracks:
+            return PoseTrack(xy_px=xy, conf=conf)
+        size = [float(np.median(t["areas"])) for t in tracks]
+        score = [size[j] * np.sqrt(len(t["frames"])) * self._lifting(t) for j, t in enumerate(tracks)]
+        order = sorted(range(len(tracks)), key=lambda j: -score[j])
+        main = order[0]
+        used: set[int] = set()
+        for j in order:
+            if j != main and not (0.4 * size[main] <= size[j] and len(tracks[j]["frames"]) >= 15):
+                continue
+            # A track that mostly coincides with one already taken is someone else. A brief overlap is
+            # not: when a passer-by hides the lifter, the lifter's old track can follow the passer-by for
+            # a few frames while the lifter, back in view, has already started a new one.
+            fresh = tracks[j]["frames"].keys() - used
+            if len(fresh) < 0.8 * len(tracks[j]["frames"]):
+                continue
+            for i in fresh:
+                xy[i], conf[i] = tracks[j]["frames"][i]
+            used |= tracks[j]["frames"].keys()
         return PoseTrack(xy_px=xy, conf=conf)
-    size = [float(np.median(t["areas"])) for t in tracks]
-    order = sorted(range(len(tracks)), key=lambda j: -size[j] * np.sqrt(len(tracks[j]["frames"])))
-    main = order[0]
-    used: set[int] = set()
-    for j in order:
-        if j != main and not (0.4 * size[main] <= size[j] and len(tracks[j]["frames"]) >= 15):
-            continue
-        # A track that mostly coincides with one already taken is someone else. A brief overlap is
-        # not: when a passer-by hides the lifter, the lifter's old track can follow the passer-by for
-        # a few frames while the lifter, back in view, has already started a new one.
-        fresh = tracks[j]["frames"].keys() - used
-        if len(fresh) < 0.8 * len(tracks[j]["frames"]):
-            continue
-        for i in fresh:
-            xy[i], conf[i] = tracks[j]["frames"][i]
-        used |= tracks[j]["frames"].keys()
-    return PoseTrack(xy_px=xy, conf=conf)
 
 
 def on_someone_else(pose: PoseTrack, fps: float, leap: float = 0.25, speed: float = 4.0, settled_s: float = 1.5,
